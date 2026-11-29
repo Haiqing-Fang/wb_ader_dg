@@ -1,8 +1,11 @@
 # Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping (`FC-WB-ADER-LTS`)
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24651989.svg)](https://doi.org/10.5281/zenodo.24651989)
+
 **Author:** Haiqing Fang ([ORCID: 0009-0008-2800-3541](https://orcid.org/0009-0008-2800-3541))  
 **Affiliation:** Department of Earth and Space Sciences, Southern University of Science and Technology (SUSTech), Shenzhen 518055, China  
 **Version:** `v1.4.1-preprint` (November 29, 2026)  
+**Zenodo CERN Archive DOI:** [10.5281/zenodo.24653350](https://doi.org/10.5281/zenodo.24653350) (Concept DOI, all versions: [10.5281/zenodo.24651989](https://doi.org/10.5281/zenodo.24651989))  
 **Elsevier SSRN Preprint:** [SSRN Abstract ID: 7767378](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7767378)  
 **Project Website:** [https://haiqing-fang.github.io/wb_ader_dg/](https://haiqing-fang.github.io/wb_ader_dg/)
 
