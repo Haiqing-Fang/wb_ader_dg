@@ -48,6 +48,11 @@ struct SolverConfig {
     bool eps_v3_global = true;         // true = global-min-dt modal damping rate (eps * cp / (2 * r_in_min))
     bool unstabilized_taylor = false;  // true = force standard M=N+1 Taylor even at N=4,5
     double settle_visc_drag = 0.0;     // >0 ONLY during RK3 static equilibrium generation in Test 2
+    bool use_rsf = false;              // true = regularized Dieterich-Ruina Rate-and-State (Aging Law)
+    double rsf_a = 0.015;
+    double rsf_b = 0.028;
+    double rsf_V0 = 1.0;
+    double rsf_f0 = 0.60;
 };
 
 struct FaultReceiver {
@@ -105,6 +110,7 @@ public:
     // RK3 auxiliary buffers (allocated lazily only if RK3 settling/reference is called)
     double *d_Q_rk0 = nullptr, *d_Q_rk1 = nullptr, *d_R_rk = nullptr;
     double *d_D_rk0 = nullptr, *d_D_rk1 = nullptr;
+    double *d_psi_rk0 = nullptr, *d_psi_rk1 = nullptr;
 
     // Device fault arrays (single shared state per matched fault node pair: F_fault * Nfp)
     int *d_fault_e_minus = nullptr, *d_fault_f_minus = nullptr;
@@ -130,6 +136,9 @@ public:
     double *d_fault_flux_m = nullptr;// [F_fault * Nfp * 9]
     double *d_fault_flux_p = nullptr;// [F_fault * Nfp * 9]
     double *d_fault_Dstage[MAX_K_PRED + 1] = {nullptr}; // [F_fault * Nfp] slip Taylor jet D^(0..K_pred) for Theorem 3
+    double *d_fault_psi = nullptr;   // [F_fault * Nfp] RSF state variable psi
+    double *d_fault_Gpsi = nullptr;  // [F_fault * Nfp] instantaneous d(psi)/dt
+    double *d_fault_psistage[MAX_K_PRED + 1] = {nullptr}; // [F_fault * Nfp] RSF state Taylor jet psi^(0..K_pred)
 
     // Reduction scratch on GPU
     double *d_reduce_buf = nullptr;
@@ -150,6 +159,9 @@ public:
                                const std::vector<double>& h_Dc,
                                const std::vector<double>& h_C0,
                                const std::vector<double>& h_D_init = {});
+
+    void init_rsf_state(const std::vector<double>& h_psi_init);
+    void download_rsf_state(std::vector<double>& h_psi) const;
 
     void download_fault_state(std::vector<double>& h_D,
                               std::vector<double>& h_V,

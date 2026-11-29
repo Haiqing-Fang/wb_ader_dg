@@ -669,39 +669,45 @@ def make_fig9():
 
     fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(13.8, 4.4))
 
-    # Panel (a): Theorem 3 Active Nonlinear Slip-Weakening Convergence (3D CUDA 2:1 LTS & 2D Exp 2:1 LTS)
+    # Panel (a): Theorem 3 Friction-Law Universal Convergence (3D CUDA 2:1 LTS: LSW + Rate-and-State Aging + 2D RSF-Slip)
     dt_rel = np.array([1.0, 0.5, 0.25, 0.125])
-    lts3d = {c["N"]: c["fault_modes"] for c in t5["cases"] if c["mode_ts"] == "lts2"}
-    lts2d_exp = g5["part_a_active_weakening"]["cases"]["lts2_exp"]
+    lts3d_lsw = {c["N"]: c["fault_modes"] for c in t5["cases"] if c["mode_ts"] == "lts2"}
+    lts3d_rsf = {c["N"]: c["fault_modes"] for c in t5["cases"] if c["mode_ts"] == "lts2_rsf_aging"}
+    lts2d_slip = g5["part_c_rsf_universality"]["convergence_lts2"]["rsf_slip"]
 
     # Baselines (3D LTS2 N=5 shows exact O1 and O2 collapse cleanly)
-    ax1.loglog(dt_rel, lts3d[5]["frozen_fwd"]["errs_joint"], "s--", color=C_RED, lw=1.6, ms=5.0,
-               label=f"3D frozen_fwd (O{lts3d[5]['frozen_fwd']['finest_order']:.2f})")
-    ax1.loglog(dt_rel, lts3d[5]["frozen_gl"]["errs_joint"], "d--", color=C_GOLD, lw=1.6, ms=5.0,
-               label=f"3D frozen_gl (O{lts3d[5]['frozen_gl']['finest_order']:.2f})")
+    ax1.loglog(dt_rel, lts3d_lsw[5]["frozen_fwd"]["errs_joint"], "s--", color=C_RED, lw=1.6, ms=4.8,
+               label=f"3D LSW frozen_fwd (O{lts3d_lsw[5]['frozen_fwd']['finest_order']:.2f})")
+    ax1.loglog(dt_rel, lts3d_lsw[5]["frozen_gl"]["errs_joint"], "d--", color=C_GOLD, lw=1.6, ms=4.8,
+               label=f"3D LSW frozen_gl (O{lts3d_lsw[5]['frozen_gl']['finest_order']:.2f})")
 
-    # Theorem 3 coupled_gl in 3D CUDA 2:1 LTS (solid) and 2D Exponential 2:1 LTS (open markers)
+    # Theorem 3 coupled_gl: 3D CUDA LSW (solid), 3D CUDA RSF-Aging (open markers), 2D RSF-Slip (dotted)
     cols_n = {3: C_BLUE, 4: C_PURPLE, 5: C_GREEN}
     marks_n = {3: "o", 4: "^", 5: "v"}
     for N in (3, 4, 5):
-        e3 = lts3d[N]["coupled_gl"]["errs_joint"]
-        r3 = lts3d[N]["coupled_gl"]["finest_order"]
-        ax1.loglog(dt_rel, e3, f"{marks_n[N]}-", color=cols_n[N], lw=2.0, ms=5.5,
-                   label=f"3D coupled_gl N={N} (O{r3:.2f})")
-        e2 = lts2d_exp[f"N{N}"]["modes"]["coupled_gl"]["errs_joint"]
-        r2 = lts2d_exp[f"N{N}"]["modes"]["coupled_gl"]["finest_order_joint"]
-        ax1.loglog(dt_rel, e2, f"{marks_n[N]}:", color=cols_n[N], lw=1.3, ms=5.2, mfc="white", mew=1.3,
-                   label=f"2D exp coupled_gl N={N} (O{r2:.2f})")
+        e3 = lts3d_lsw[N]["coupled_gl"]["errs_joint"]
+        r3 = lts3d_lsw[N]["coupled_gl"]["finest_order"]
+        ax1.loglog(dt_rel, e3, f"{marks_n[N]}-", color=cols_n[N], lw=2.0, ms=5.8,
+                   label=f"3D LSW coupled_gl N={N} (O{r3:.2f})")
+        er = lts3d_rsf[N]["coupled_gl"]["errs_joint"]
+        rr = lts3d_rsf[N]["coupled_gl"]["finest_order"]
+        ax1.loglog(dt_rel, er, f"{marks_n[N]}--", color=cols_n[N], lw=1.1, ms=7.2, mfc="none", mew=1.3,
+                   label=f"3D RSF-Aging N={N} (O{rr:.2f})")
+        e2 = lts2d_slip[f"N{N}"]["modes"]["coupled_gl"]["errs_joint"]
+        r2 = lts2d_slip[f"N{N}"]["modes"]["coupled_gl"]["finest_order_joint"]
+        ax1.loglog(dt_rel, e2, f"{marks_n[N]}:", color=cols_n[N], lw=1.2, ms=4.5, mfc="white", mew=1.1,
+                   label=f"2D RSF-Slip N={N} (O{r2:.2f})")
 
     ax1.invert_xaxis()
     ax1.set_xticks([1.0, 0.5, 0.25, 0.125])
     ax1.set_xticklabels(["1", "1/2", "1/4", "1/8"])
     ax1.xaxis.set_minor_formatter(plt.NullFormatter())
-    ax1.set_ylim(1e-14, 1e-2)
+    ax1.set_ylim(1e-16, 1e-2)
     ax1.set_xlabel(r"Normalized macrostep $\Delta t / \Delta t_{\max}$ (refining $\rightarrow$)")
-    ax1.set_ylabel(r"Joint $(q, D)$ relative $L^2$ error")
-    ax1.set_title("(a) Active Weakening Convergence (2:1 LTS)")
-    ax1.legend(loc="lower left", frameon=True, framealpha=0.93, fontsize=6.4, ncol=1)
+    ax1.set_ylabel(r"Joint $(q, D, \psi)$ relative $L^2$ error")
+    ax1.set_title("(a) Universal Friction Convergence (2:1 LTS)")
+    ax1.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=5.2, ncol=2,
+               columnspacing=0.75, handlelength=1.9)
 
     # Panel (b): Bimaterial (Z+/Z- = 2.5) 1:2:4 LTS Discontinuous Equilibrium & Near-Critical Barrier
     b3 = g5["part_b_bimaterial_wb"]["degrees"]["N3"]

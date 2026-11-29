@@ -2065,11 +2065,18 @@ int run_test_coupled_gl_3d(const std::string& out_json) {
 
     bool first_case = true;
     const std::vector<int> orders = {3, 4, 5};
-    const std::vector<int> lts_modes = {1, 2}; // 1 = GTS, 2 = 2:1 LTS
+    struct SuiteSpec { int lts_lv; bool use_rsf; std::string label; };
+    const std::vector<SuiteSpec> suites = {
+        {1, false, "gts"},
+        {2, false, "lts2"},
+        {2, true,  "lts2_rsf_aging"}
+    };
     const std::vector<std::string> fmodes = {"frozen_fwd", "frozen_gl", "coupled_gl"};
     const std::vector<int> n_macros_list = {4, 8, 16, 32};
 
-    for (int lts_lv : lts_modes) {
+    for (const auto& suite : suites) {
+        int lts_lv = suite.lts_lv;
+        bool use_rsf = suite.use_rsf;
         for (int N : orders) {
             TetBasis3D basis(N);
             TetMesh3D mesh_lts2 = build_graded_fault_box_tet_mesh(
@@ -2104,7 +2111,8 @@ int run_test_coupled_gl_3d(const std::string& out_json) {
 
             // Oblique 3D fault background traction (both strike-slip & dip-slip + compressive normal stress)
             std::vector<double> h_tau0(fpts * 3, 0.0), h_mus(fpts, 0.65), h_mud(fpts, 0.20);
-            std::vector<double> h_Dc(fpts, 0.70), h_C0(fpts, 0.0), h_D0(fpts, 0.04);
+            std::vector<double> h_Dc(fpts, use_rsf ? 0.25 : 0.70), h_C0(fpts, 0.0), h_D0(fpts, 0.04);
+            std::vector<double> h_psi0(fpts, 0.72);
             for (int fid = 0; fid < mesh.num_fault_faces; ++fid) {
                 const auto& fp = mesh.fault_pairs[fid];
                 // Build two orthonormal tangent vectors t1, t2 orthogonal to normal (nx, ny, nz)
@@ -2127,26 +2135,34 @@ int run_test_coupled_gl_3d(const std::string& out_json) {
                     h_tau0[pf * 3 + 0] = sn0 * fp.nx + ts1 * t1x + ts2 * t2x;
                     h_tau0[pf * 3 + 1] = sn0 * fp.ny + ts1 * t1y + ts2 * t2y;
                     h_tau0[pf * 3 + 2] = sn0 * fp.nz + ts1 * t1z + ts2 * t2z;
+                    h_psi0[pf] = 0.72 + 0.03 * std::sin(0.7 * x - 0.5 * z);
                 }
             }
 
-            // Pick T_end respecting CFL <= 0.30 at coarsest step and staying strictly in 0 < D < Dc, V > 0
+            // Pick T_end respecting CFL <= 0.28 at coarsest step and staying strictly in smooth active sliding
             double dt0_cfl = 0.28 * mesh.dt_min_unit_cfl;
             double T_end = std::min(0.06, double(n_macros_list[0]) * dt0_cfl * double(1 << (mesh.num_clusters - 1)));
+
+            auto make_cfg = [&](const std::string& fm, int lv) {
+                SolverConfig cfg;
+                cfg.flux_mode = "wb"; cfg.pred_mode = "fc_ader"; cfg.fault_mode = fm;
+                cfg.ts_mode = (lv > 1) ? "lts" : "gts";
+                cfg.max_lts_levels = lv; cfg.cfl = 0.28; cfg.eps = 0.0;
+                cfg.use_rsf = use_rsf;
+                cfg.rsf_a = 0.015; cfg.rsf_b = 0.028; cfg.rsf_V0 = 1.0; cfg.rsf_f0 = 0.60;
+                return cfg;
+            };
 
             // Reference: 8x finer coupled_gl (n_ref = 256 macros -> error < 1e-14 even at N=3,4,5)
             int n_ref = n_macros_list.back() * 8;
             double dt0_ref = T_end / (double(n_ref) * double(1 << (mesh.num_clusters - 1)));
-            std::vector<double> q_ref, D_ref, V_ref, rt_ref, pv_ref;
+            std::vector<double> q_ref, D_ref, V_ref, rt_ref, pv_ref, psi_ref;
             double min_V_active = 1e99, max_D_active = 0.0;
             {
-                SolverConfig rcfg;
-                rcfg.flux_mode = "wb"; rcfg.pred_mode = "fc_ader"; rcfg.fault_mode = "coupled_gl";
-                rcfg.ts_mode = (mesh.num_clusters > 1) ? "lts" : "gts";
-                rcfg.max_lts_levels = mesh.num_clusters; rcfg.cfl = 0.28; rcfg.eps = 0.0;
-                WBAder3DGPU rsol(basis, mesh, rcfg);
+                WBAder3DGPU rsol(basis, mesh, make_cfg("coupled_gl", mesh.num_clusters));
                 rsol.upload_state(q0);
                 rsol.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0, h_D0);
+                if (use_rsf) rsol.init_rsf_state(h_psi0);
                 for (int s = 0; s < n_ref; ++s) {
                     rsol.step_macro(s * (T_end / double(n_ref)), dt0_ref);
                     if (s == 0 || s == n_ref / 2 || s == n_ref - 1) {
@@ -2158,6 +2174,7 @@ int run_test_coupled_gl_3d(const std::string& out_json) {
                 }
                 rsol.download_state(q_ref);
                 rsol.download_fault_state(D_ref, V_ref, rt_ref, pv_ref);
+                if (use_rsf) rsol.download_rsf_state(psi_ref);
             }
 
             // Cross-check reference accuracy against half-resolution coupled_gl (n_ref/2)
@@ -2165,52 +2182,52 @@ int run_test_coupled_gl_3d(const std::string& out_json) {
             double ref_norm2 = 0.0;
             for (double x : q_ref) ref_norm2 += x * x;
             for (double x : D_ref) ref_norm2 += x * x;
+            if (use_rsf) for (double x : psi_ref) ref_norm2 += x * x;
             double ref_norm = std::sqrt(ref_norm2);
             {
                 int n_half = n_ref / 2;
                 double dt0_h = T_end / (double(n_half) * double(1 << (mesh.num_clusters - 1)));
-                SolverConfig rcfg;
-                rcfg.flux_mode = "wb"; rcfg.pred_mode = "fc_ader"; rcfg.fault_mode = "coupled_gl";
-                rcfg.ts_mode = (mesh.num_clusters > 1) ? "lts" : "gts";
-                rcfg.max_lts_levels = mesh.num_clusters; rcfg.cfl = 0.28; rcfg.eps = 0.0;
-                WBAder3DGPU hsol(basis, mesh, rcfg);
+                WBAder3DGPU hsol(basis, mesh, make_cfg("coupled_gl", mesh.num_clusters));
                 hsol.upload_state(q0);
                 hsol.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0, h_D0);
+                if (use_rsf) hsol.init_rsf_state(h_psi0);
                 for (int s = 0; s < n_half; ++s) hsol.step_macro(s * (T_end / double(n_half)), dt0_h);
-                std::vector<double> qh, Dh, Vh, rth, pvh;
+                std::vector<double> qh, Dh, Vh, rth, pvh, psih;
                 hsol.download_state(qh);
                 hsol.download_fault_state(Dh, Vh, rth, pvh);
+                if (use_rsf) hsol.download_rsf_state(psih);
                 double e2 = 0.0;
                 for (std::size_t i = 0; i < q_ref.size(); ++i) { double d = qh[i] - q_ref[i]; e2 += d * d; }
                 for (std::size_t i = 0; i < D_ref.size(); ++i) { double d = Dh[i] - D_ref[i]; e2 += d * d; }
+                if (use_rsf) for (std::size_t i = 0; i < psi_ref.size(); ++i) { double d = psih[i] - psi_ref[i]; e2 += d * d; }
                 ref_self_err = std::sqrt(e2) / ref_norm;
             }
 
-            // Independent cross-check with SSP-RK3 at N=3 GTS (confirms zero systematic bias in coupled_gl)
+            // Independent cross-check with SSP-RK3 at N=3 (GTS for LSW, and GTS on same mesh for RSF)
             double rk3_rel_diff = -1.0;
-            if (N == 3 && lts_lv == 1) {
-                SolverConfig rkcfg;
-                rkcfg.flux_mode = "wb"; rkcfg.pred_mode = "fc_ader"; rkcfg.ts_mode = "gts";
-                rkcfg.max_lts_levels = 1; rkcfg.cfl = 0.28; rkcfg.eps = 0.0;
-                WBAder3DGPU rksol(basis, mesh, rkcfg);
+            if (N == 3 && (lts_lv == 1 || use_rsf)) {
+                TetMesh3D mesh_rk = (mesh.num_clusters > 1) ? collapse_lts_clusters(basis, mesh, 1) : mesh;
+                WBAder3DGPU rksol(basis, mesh_rk, make_cfg("coupled_gl", 1));
                 rksol.upload_state(q0);
                 rksol.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0, h_D0);
+                if (use_rsf) rksol.init_rsf_state(h_psi0);
                 int n_rk = 2048;
                 double dt_rk = T_end / double(n_rk);
                 for (int s = 0; s < n_rk; ++s) rksol.step_ssp_rk3(s * dt_rk, dt_rk);
-                std::vector<double> qrk, Drk, Vrk, rtrk, pvrk;
+                std::vector<double> qrk, Drk, Vrk, rtrk, pvrk, psirk;
                 rksol.download_state(qrk);
                 rksol.download_fault_state(Drk, Vrk, rtrk, pvrk);
+                if (use_rsf) rksol.download_rsf_state(psirk);
                 double e2 = 0.0;
                 for (std::size_t i = 0; i < q_ref.size(); ++i) { double d = qrk[i] - q_ref[i]; e2 += d * d; }
                 for (std::size_t i = 0; i < D_ref.size(); ++i) { double d = Drk[i] - D_ref[i]; e2 += d * d; }
+                if (use_rsf) for (std::size_t i = 0; i < psi_ref.size(); ++i) { double d = psirk[i] - psi_ref[i]; e2 += d * d; }
                 rk3_rel_diff = std::sqrt(e2) / ref_norm;
             }
 
-            std::printf("  [3D %s N=%d] E=%d, F_fault=%d, T=%.4f, minV=%.3f, maxD=%.3f (Dc=%.2f), ref_err=%.2e%s\n",
-                        (lts_lv == 1 ? "GTS " : "LTS2"), N, mesh.num_elems, mesh.num_fault_faces,
-                        T_end, min_V_active, max_D_active, h_Dc[0], ref_self_err,
-                        (rk3_rel_diff >= 0.0 ? "" : ""));
+            std::printf("  [3D %-14s N=%d] E=%d, F_fault=%d, T=%.4f, minV=%.3f, maxD=%.3f (Dc=%.2f), ref_err=%.2e\n",
+                        suite.label.c_str(), N, mesh.num_elems, mesh.num_fault_faces,
+                        T_end, min_V_active, max_D_active, h_Dc[0], ref_self_err);
             if (rk3_rel_diff >= 0.0) {
                 std::printf("    Independent SSP-RK3 (2048 steps) vs coupled_gl ref rel_diff = %.3e\n", rk3_rel_diff);
             }
@@ -2218,7 +2235,8 @@ int run_test_coupled_gl_3d(const std::string& out_json) {
             if (!first_case) js << ",\n";
             first_case = false;
             js << "    {\n"
-               << "      \"mode_ts\": \"" << (lts_lv == 1 ? "gts" : "lts2") << "\", \"N\": " << N
+               << "      \"mode_ts\": \"" << suite.label << "\", \"friction_law\": \"" << (use_rsf ? "rsf_aging" : "lsw")
+               << "\", \"N\": " << N
                << ", \"order_target\": " << (N + 1) << ", \"num_elems\": " << mesh.num_elems
                << ", \"num_fault_faces\": " << mesh.num_fault_faces
                << ", \"T_end\": " << T_end << ", \"min_V_active\": " << min_V_active
@@ -2232,20 +2250,19 @@ int run_test_coupled_gl_3d(const std::string& out_json) {
                 std::vector<double> errs;
                 for (int nm : n_macros_list) {
                     double dt0 = T_end / (double(nm) * double(1 << (mesh.num_clusters - 1)));
-                    SolverConfig sc;
-                    sc.flux_mode = "wb"; sc.pred_mode = "fc_ader"; sc.fault_mode = fm;
-                    sc.ts_mode = (mesh.num_clusters > 1) ? "lts" : "gts";
-                    sc.max_lts_levels = mesh.num_clusters; sc.cfl = 0.28; sc.eps = 0.0;
-                    WBAder3DGPU sol(basis, mesh, sc);
+                    WBAder3DGPU sol(basis, mesh, make_cfg(fm, mesh.num_clusters));
                     sol.upload_state(q0);
                     sol.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0, h_D0);
+                    if (use_rsf) sol.init_rsf_state(h_psi0);
                     for (int s = 0; s < nm; ++s) sol.step_macro(s * (T_end / double(nm)), dt0);
-                    std::vector<double> qw, Dw, Vw, rtw, pvw;
+                    std::vector<double> qw, Dw, Vw, rtw, pvw, psiw;
                     sol.download_state(qw);
                     sol.download_fault_state(Dw, Vw, rtw, pvw);
+                    if (use_rsf) sol.download_rsf_state(psiw);
                     double e2 = 0.0;
                     for (std::size_t i = 0; i < q_ref.size(); ++i) { double d = qw[i] - q_ref[i]; e2 += d * d; }
                     for (std::size_t i = 0; i < D_ref.size(); ++i) { double d = Dw[i] - D_ref[i]; e2 += d * d; }
+                    if (use_rsf) for (std::size_t i = 0; i < psi_ref.size(); ++i) { double d = psiw[i] - psi_ref[i]; e2 += d * d; }
                     errs.push_back(std::sqrt(e2) / ref_norm);
                 }
                 std::vector<double> rates;

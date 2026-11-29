@@ -289,7 +289,7 @@ Measured directly on **1× NVIDIA A100-SXM4-80GB GPU** vs **Dual-Socket 48-Core 
 
 ---
 
-## 8. Theorem 3 (`coupled_gl`), Dual Bimaterial WB ($Z^- \neq Z^+$), and Full 30 s 3D TPV5 Reference Comparison (`v1.1-preprint`)
+## 8. Theorem 3 Friction-Law Universality (`coupled_gl`: LSW + Rate-and-State), Dual Bimaterial WB ($Z^- \neq Z^+$), and Full 30 s 3D TPV5 Reference Comparison (`v1.2-preprint`)
 
 ### 8.1 Dual Heterogeneous / Bimaterial WB Flux & Exact Energy Identity
 On an interior face separating materials with impedances $Z^- \neq Z^+$, the exact dual Riemann flux
@@ -299,10 +299,16 @@ v^* = \frac{Z^- v^- + Z^+ v^+ + \alpha_\sigma [s_n]}{Z^- + Z^+}
 $$
 satisfies exact semi-discrete interface dissipation $\dot{E}_{\mathrm{face}} = -\alpha_v \frac{Z^- Z^+}{Z^- + Z^+}[v]^2 - \alpha_\sigma \frac{[s_n]^2}{Z^- + Z^+} \le 0$. Setting $\alpha_v = 1, \alpha_\sigma = 0$ eliminates stress-jump lift identically at rest ($v^\pm = 0 \implies v^* - v^\pm = 0$) across arbitrary material contrasts $Z^- \neq Z^+$ and discontinuous stresses $[s_n] \neq 0$. Verified in `code/theory_2d/results/g5_coupled_gl_and_bimaterial.json` ($Z^+/Z^- = 2.5$ across fault and oblique interior faces): semi-discrete energy identity relative error `0.00e+00` ($N=3, 5$), 1-step 1:2:4 LTS equilibrium drift `1.37e-15`–`1.54e-15`, and exact `0.000000e+00` barrier slip across GTS, 2:1, and 1:2:4 LTS.
 
-### 8.2 Theorem 3: Active Nonlinear Slip-Weakening Orders 4–6 (`coupled_gl`)
-Pairing node-local Cauchy-product univariate Taylor-jet fault prediction (propagating $(q^{(0..r)}, D^{(0..r)}) \mapsto (T^{*(r)}, V^{(r)})$ through variable $\sigma_n(t)$, rotating 3D rake $\bm{e}(t)$, and linear or smooth exponential $S(D)$) with the $Q_t = N+1$ Gauss–Legendre spectral integration matrix $A_{jm}^{\mathrm{GL}} = \int_0^{\hat{\tau}_j} \ell_m(s)\,ds$ Picard collocation corrector restores full $(N+1)$-th temporal order on active weakening faults while leaving Theorems 1 and 2 invariant:
-- **2D Unstructured Triangles (`g5_coupled_gl_and_bimaterial.json`)**: `frozen_fwd` (`0.95–0.99`) and `frozen_gl` (`2.01–2.02`) vs. **`coupled_gl` = `4.07–4.08` ($N=3$), `5.13–5.14` ($N=4$), `6.19–6.24` ($N=5$)** across GTS linear, 2:1 LTS linear, and 2:1 LTS smooth exponential weakening (up to `3.04e8×` lower error).
-- **3D NVIDIA A100 CUDA Tetrahedra (`test5_coupled_gl_3d.json`, variable $\sigma_n(t)$ + rotating 3D rake $\bm{e}(t)$)**: `frozen_fwd` (`1.00–1.01`) and `frozen_gl` (`2.00–2.01`) vs. **`coupled_gl` = `4.03` ($N=3$), `5.05–5.06` ($N=4$), `6.11–6.14` ($N=5$, down to `5.02e-14` in 2:1 LTS — `2.09e9×` more accurate!)**.
+### 8.2 Theorem 3: Friction-Law-Universal Orders 4–6 (`coupled_gl`: Slip-Weakening + Rate-and-State Aging & Slip Laws)
+For any smooth constitutive DAE $\tau_{\mathrm{lock}}(q) - \eta_{\mathrm{rad}} V = \mathcal{T}(V, \bm{\theta}, \sigma_n)$, $\dot{\bm{\theta}} = \bm{\mathcal{G}}(V, \bm{\theta}, \sigma_n)$ with strictly positive radiation-rate tangent $\eta_{\mathrm{rad}} + \partial_V \mathcal{T} > 0$, pairing node-local implicit-function Cauchy-product Taylor-jet fault prediction ($V_{[r]} = (\tau_{\mathrm{lock},[r]} - \mathcal{T}_{[r]}^{(0)})/(\eta_{\mathrm{rad}} + \partial_V \mathcal{T}(t^n))$ solved in closed form at stages $k \ge 2$ with zero extra Newton iterations!) with the $Q_t = N+1$ Gauss–Legendre spectral integration matrix $A_{jm}^{\mathrm{GL}} = \int_0^{\hat{\tau}_j} \ell_m(s)\,ds$ Picard collocation corrector restores full $(N+1)$-th temporal order universally while leaving Theorems 1 and 2 invariant:
+- **2D Unstructured Triangles (`g5_coupled_gl_and_bimaterial.json`, verified against 2048-step RK4 to `< 5e-13`)**:
+  - Linear & smooth exponential slip-weakening (GTS & 2:1 LTS): `frozen_fwd` (`0.95–0.99`), `frozen_gl` (`2.01–2.02`), **`coupled_gl` = `4.07–4.08` ($N=3$), `5.13–5.14` ($N=4$), `6.19–6.24` ($N=5$)** (up to `3.04e8×` lower error).
+  - Regularized Dieterich–Ruina **Rate-and-State Aging Law** (`lts2_rsf_aging`): `frozen_fwd` (`0.98–0.99`), `frozen_gl` (`2.01–2.02`), **`coupled_gl` = `4.07` (`9.39e-9`), `5.13` (`6.22e-10`), `6.24` (`9.54e-12`, `3.26e6×` gain)**.
+  - Regularized Dieterich–Ruina **Rate-and-State Slip Law** (`lts2_rsf_slip`): `frozen_fwd` (`0.99–1.00`), `frozen_gl` (`2.01–2.02`), **`coupled_gl` = `4.07` (`9.44e-9`), `5.13` (`6.19e-10`), `6.24` (`9.47e-12`, `1.09e7×` gain)**.
+  - **Quasi-Static RSF Post-Arrest Creep (1:2:4 LTS on $K=366$ graded triangles, 40 macros, $C=0.38$)**: `upwind + local_ck` injects `1.06e-2`–`2.76e-2` relative elastic stress error and inflates creep by `+30%–48%` (`5.33e-9`–`5.48e-9` slip error vs. RK4 physical creep), whereas **`FC-WB-ADER-LTS` tracks exact physical creep to `3.52e-20`–`4.01e-20` (`1.4e11×–1.5e11×` lower slip error) and `2.59e-15`–`2.88e-13` stress error (`9.6e10×–4.1e12×` lower)**.
+- **3D NVIDIA A100 CUDA Tetrahedra (`test5_coupled_gl_3d.json`, variable $\sigma_n(t)$ + rotating 3D rake $\bm{e}(t)$)**:
+  - 3D Oblique Slip-Weakening (GTS & 2:1 LTS; RK3 cross-check `3.35e-12`): `frozen_fwd` (`1.00–1.01`), `frozen_gl` (`2.00–2.01`), **`coupled_gl` = `4.03` ($N=3$), `5.05–5.06` ($N=4$), `6.11–6.14` ($N=5$, down to `5.02e-14` — `2.09e9×` gain)**.
+  - 3D Regularized **Rate-and-State Aging Law** (`lts2_rsf_aging`; 2048-step 3D SSP-RK3 cross-check `1.24e-11`): `frozen_fwd` (`1.13–1.36`), `frozen_gl` (`2.01`), **`coupled_gl` = `4.03` (`2.46e-9`), `5.05` (`1.88e-11`), `6.14` (`4.69e-14`, `3.65e8×` gain over `frozen_fwd`, `ref_err = 1.87e-15`)**.
 
 ### 8.3 Full 30 s 3D SCEC TPV5 Validation against Completed `GTS CFL=0.10` Reference (`tpv5_3d_gts010_comparison_summary.json`)
 Comparing 5-cluster `FC-WB-ADER-LTS` (`429.40 s` = `7.16 min`) directly against the completed full-30 s `wb + local_ck` GTS `CFL = 0.10` reference (`3,010.87 s` = `50.18 min`, `269,144` global steps) across all `41,837` active fault nodes (`544.50 km²` split fault):
