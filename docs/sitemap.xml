@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://haiqing-fang.github.io/wb_ader_dg/</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://haiqing-fang.github.io/wb_ader_dg/Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://haiqing-fang.github.io/wb_ader_dg/paper1_spurious_slip.html</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.95</priority>
+  </url>
+  <url>
+    <loc>https://haiqing-fang.github.io/wb_ader_dg/Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.95</priority>
+  </url>
+  <url>
+    <loc>https://haiqing-fang.github.io/wb_ader_dg/THEORY_FC_WB_ADER_LTS.md</loc>
+    <lastmod>2026-11-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+</urlset>

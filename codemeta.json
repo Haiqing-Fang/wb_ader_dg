@@ -1,0 +1,39 @@
+{
+  "@context": "https://doi.org/10.5063/schema/codemeta-2.0",
+  "@type": "SoftwareSourceCode",
+  "name": "FC-WB-ADER-LTS: Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping",
+  "description": "Mathematical proofs, stabilized high-order zero-damping predictor weights (c5=2/125 at Order 5, c6=7/4320 at Order 6), 2D unstructured triangular LTS benchmarks, native FP64 CUDA C++ 3D unstructured tetrahedral LTS GPU solver, and companion preprints for well-balanced ADER-DG dynamic rupture simulations.",
+  "author": [
+    {
+      "@type": "Person",
+      "@id": "https://orcid.org/0009-0008-2800-3541",
+      "givenName": "Haiqing",
+      "familyName": "Fang",
+      "affiliation": {
+        "@type": "Organization",
+        "name": "Department of Earth and Space Sciences, Southern University of Science and Technology"
+      }
+    }
+  ],
+  "codeRepository": "https://github.com/Haiqing-Fang/wb_ader_dg",
+  "url": "https://haiqing-fang.github.io/wb_ader_dg/",
+  "datePublished": "2026-11-29",
+  "dateModified": "2026-11-29",
+  "version": "1.0.0-preprint",
+  "license": "https://spdx.org/licenses/GPL-3.0-only",
+  "programmingLanguage": [
+    "CUDA",
+    "C++",
+    "Python"
+  ],
+  "keywords": [
+    "well-balanced ADER-DG",
+    "discontinuous Galerkin",
+    "local time stepping",
+    "dynamic rupture",
+    "SeisSol",
+    "imaginary-axis stability",
+    "elastodynamics",
+    "computational seismology"
+  ]
+}

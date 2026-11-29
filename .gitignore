@@ -11,5 +11,8 @@ __pycache__/
 *.blg
 *.spl
 *.synctex.gz
+*.tex
+*.bib
+manuscript/
 wb_ader3d_gpu
 .DS_Store

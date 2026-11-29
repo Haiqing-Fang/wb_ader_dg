@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FC-WB-ADER-LTS: Full-Order Face-Coupled Well-Balanced ADER-DG with Stabilized Predictor Weights and Multi-Rate LTS — Haiqing Fang (2026)</title>
+  <meta name="description" content="Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture by Haiqing Fang (Southern University of Science and Technology, 2026).">
+  <meta name="keywords" content="well-balanced ADER-DG, discontinuous Galerkin, local time stepping, dynamic rupture, SeisSol, imaginary-axis stability, GPU speedup, elastodynamics, computational seismology">
+  <meta name="author" content="Haiqing Fang">
+  <link rel="canonical" href="https://haiqing-fang.github.io/wb_ader_dg/">
+
+  <!-- Standard Academic / Google Scholar Citation Metadata -->
+  <meta name="citation_title" content="Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture">
+  <meta name="citation_author" content="Fang, Haiqing">
+  <meta name="citation_author_institution" content="Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China">
+  <meta name="citation_author_orcid" content="0009-0008-2800-3541">
+  <meta name="citation_publication_date" content="2026/11/29">
+  <meta name="citation_online_date" content="2026/11/29">
+  <meta name="citation_technical_report_institution" content="Southern University of Science and Technology (SUSTech)">
+  <meta name="citation_pdf_url" content="https://haiqing-fang.github.io/wb_ader_dg/Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf">
+  <meta name="citation_public_url" content="https://haiqing-fang.github.io/wb_ader_dg/">
+  <meta name="citation_language" content="en">
+  <meta name="citation_keywords" content="well-balanced ADER-DG; discontinuous Galerkin; local time stepping; dynamic rupture; SeisSol; imaginary-axis stability; GPU elastodynamics">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": ["ScholarlyArticle", "SoftwareSourceCode"],
+    "headline": "Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture",
+    "name": "FC-WB-ADER-LTS",
+    "author": {
+      "@type": "Person",
+      "name": "Haiqing Fang",
+      "givenName": "Haiqing",
+      "familyName": "Fang",
+      "identifier": "https://orcid.org/0009-0008-2800-3541",
+      "affiliation": {
+        "@type": "Organization",
+        "name": "Department of Earth and Space Sciences, Southern University of Science and Technology"
+      }
+    },
+    "datePublished": "2026-11-29",
+    "url": "https://haiqing-fang.github.io/wb_ader_dg/",
+    "codeRepository": "https://github.com/Haiqing-Fang/wb_ader_dg",
+    "encoding": {
+      "@type": "MediaObject",
+      "encodingFormat": "application/pdf",
+      "contentUrl": "https://haiqing-fang.github.io/wb_ader_dg/Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf"
+    },
+    "license": "https://spdx.org/licenses/GPL-3.0-only",
+    "abstract": "We formulate Full-Order Face-Coupled Well-Balanced ADER-DG with Multi-Rate Flux-Buffer Local Time Stepping (FC-WB-ADER-LTS, eps = 0) for frictional dynamic rupture on unstructured simplicial meshes. Theorem 1 proves exact machine-precision preservation of arbitrary discontinuous static frictional equilibria across GTS and arbitrary 2^L LTS clusters. Theorem 2 establishes an exact M mod 4 imaginary-axis stability dichotomy for standard Taylor predictors—accounting for the Order 5-6 instability in open SeisSol PR #1530—and derives closed-form stabilized weights c5 = 2/125 (Order 5) and c6 = 7/4320 (Order 6) achieving max|lambda|-1 = 2.22e-16 up to CFL = 0.50 with zero traction damping and zero volume damping. Native FP64 CUDA verification on NVIDIA A100 completes full 30 s 3D SCEC TPV5 dynamic rupture on 116,142 tetrahedra (5-cluster LTS, exact 0.0 m post-arrest creep over 20-30 s in 7.16 min) and achieves 2.18-2.60x LTS speedup over GTS, 4.98-7.17x over the small-CFL GTS fallback, 7.45-8.77x over a 48-core AMD EPYC server, and 41.1-44.5x combined acceleration."
+  }
+  </script>
+
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1.25rem; line-height: 1.65; color: #1b2430; }
+    h1 { font-size: 1.68rem; line-height: 1.3; margin-bottom: 0.4rem; }
+    h2 { font-size: 1.25rem; border-bottom: 1px solid #dde3ea; padding-bottom: 0.25rem; margin-top: 2rem; }
+    .meta { color: #4a5568; font-size: 0.94rem; margin-bottom: 1.2rem; }
+    .btn { display: inline-block; background: #0969da; color: #fff; padding: 0.45rem 0.88rem; border-radius: 6px; font-weight: 600; margin-right: 0.5rem; margin-bottom: 0.5rem; text-decoration: none; font-size: 0.91rem; }
+    .btn.green { background: #1f883d; }
+    .btn.dark { background: #24292f; }
+    .box { background: #f6f8fa; border-left: 4px solid #0969da; padding: 1rem 1.2rem; margin: 1.2rem 0; border-radius: 4px; }
+    table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 0.88rem; }
+    th, td { border: 1px solid #d0d7de; padding: 0.45rem 0.55rem; text-align: left; }
+    th { background: #f6f8fa; }
+    code { background: #eff1f3; padding: 0.12rem 0.32rem; border-radius: 3px; font-size: 0.9em; }
+    figure { margin: 1.4rem 0; padding: 0.7rem; border: 1px solid #e1e6ec; border-radius: 6px; background: #fff; }
+    figure img { width: 100%; height: auto; display: block; }
+    figcaption { font-size: 0.87rem; color: #4a5568; margin-top: 0.5rem; }
+    pre { background: #f6f8fa; padding: 0.9rem; overflow-x: auto; border-radius: 6px; border: 1px solid #d0d7de; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture</h1>
+    <div class="meta">
+      <strong>Author:</strong> Haiqing Fang &mdash; Department of Earth and Space Sciences, Southern University of Science and Technology (SUSTech), Shenzhen 518055, China (<a href="https://orcid.org/0009-0008-2800-3541">ORCID: 0009-0008-2800-3541</a>)<br>
+      <strong>Date:</strong> November 29, 2026 &nbsp;|&nbsp;
+      <strong>Repository:</strong> <a href="https://github.com/Haiqing-Fang/wb_ader_dg">github.com/Haiqing-Fang/wb_ader_dg</a> &nbsp;|&nbsp;
+      <strong>Theory Notes:</strong> <a href="https://github.com/Haiqing-Fang/wb_ader_dg/blob/main/docs/THEORY_FC_WB_ADER_LTS.md">THEORY_FC_WB_ADER_LTS.md</a>
+    </div>
+    <div>
+      <a class="btn" href="Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf">Preprint PDF (16 pp, 1.4 MB)</a>
+      <a class="btn green" href="paper1_spurious_slip.html">Companion Paper I (Fang et al., 2026)</a>
+      <a class="btn dark" href="Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf">Companion Paper I PDF (2.4 MB)</a>
+    </div>
+  </header>
+
+  <section class="box">
+    <strong>Abstract:</strong> Upwind numerical fluxes in discontinuous Galerkin (DG) elastodynamics penalize both velocity and traction jumps, smoothing static stress discontinuities sustained by sub-threshold fault friction and driving spurious post-arrest slip and false barrier breakthroughs. Velocity-only well-balanced (WB) fluxes eliminate constitutive stress dissipation at rest, yet pairing them with high-order one-step ADER-DG time integration and multi-rate Local Time Stepping (LTS) encounters two mathematical obstructions: element-local Cauchy&ndash;Kovalevskaya predictors omit interior face lifts, generating O(&Delta;t<sup>2</sup>) equilibrium drift and unconditional linear Bloch instability, whereas first-stage-only lagged residual predictors collapse temporal accuracy to second order while forcing global modal velocity damping whose coarse-cluster stiffness blows up under multi-rate LTS. We formulate Full-Order Face-Coupled Well-Balanced ADER-DG with Multi-Rate Flux-Buffer LTS (<code>FC-WB-ADER-LTS</code>, &epsilon; &equiv; 0). Theorem 1 proves exact machine-precision (~10<sup>&minus;16</sup>) preservation of arbitrary discontinuous static frictional equilibria across global stepping and arbitrary 2<sup>L</sup> LTS clusters. Theorem 2 establishes an exact M mod 4 imaginary-axis stability dichotomy for standard Taylor predictors&mdash;accounting for why centered and shear-centered fluxes (including open SeisSol PR #1530) remain stable at orders 3&ndash;4 yet blow up at orders 5&ndash;6&mdash;and derives closed-form one-extra-stage stabilized weights (c<sub>5</sub> = 2/125 at Order 5; c<sub>6</sub> = 7/4320 at Order 6) restoring full (N+1)-th order accuracy and strict spectral stability (max|&lambda;|&minus;1 = 2.22&times;10<sup>&minus;16</sup> up to CFL = 0.50) with zero traction damping and zero volume damping. Native FP64 CUDA C++ verification on NVIDIA A100 completes full 30 s 3D SCEC TPV5 dynamic rupture (116,142 tetrahedra, 5-cluster LTS, exact 0.0 m post-arrest creep over 20&ndash;30 s in 7.16 min with 1.09 GB VRAM) and achieves 2.18&ndash;2.60&times; LTS speedup over GTS, 4.98&ndash;7.17&times; over the small-CFL GTS fallback, 7.45&ndash;8.77&times; over a 48-core AMD EPYC server (218&ndash;249&times; over 1 core), and 41.1&ndash;44.5&times; combined acceleration.
+  </section>
+
+  <h2>1. Hardware-Measured Three-Tier Speedup Ratios (NVIDIA A100 vs. 48-Core AMD EPYC 7F72)</h2>
+  <table>
+    <thead>
+      <tr><th>3D Mesh &amp; Order (5-Cluster LTS)</th><th>DOFs</th><th>VRAM</th><th>Eff. A100</th><th>LTS / GTS</th><th>vs. ck-GTS (C=0.10)</th><th>vs. ck-GTS (C=0.08)</th><th>A100 / 48c EPYC</th><th>A100 / 1c EPYC</th><th>Combined (vs. 48c C=0.10)</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>h500 Order 4</strong> (N=3, 116k tets)</td><td>20.9M</td><td>1.07 GB</td><td>3.48 GDOF/s</td><td><strong>2.18&times;</strong></td><td><strong>5.74&times;</strong></td><td><strong>7.17&times;</strong></td><td><strong>7.45&times;</strong></td><td>249&times;</td><td><strong>42.7&times;</strong></td></tr>
+      <tr><td><strong>h500 Order 5</strong> (N=4, 116k tets)</td><td>36.6M</td><td>2.36 GB</td><td>1.91 GDOF/s</td><td><strong>2.23&times;</strong></td><td><strong>4.98&times;</strong></td><td><strong>6.22&times;</strong></td><td><strong>8.25&times;</strong></td><td>230&times;</td><td><strong>41.1&times;</strong></td></tr>
+      <tr><td><strong>h500 Order 6</strong> (N=5, 116k tets)</td><td>58.5M</td><td>4.17 GB</td><td>1.34 GDOF/s</td><td><strong>2.60&times;</strong></td><td><strong>5.07&times;</strong></td><td><strong>6.34&times;</strong></td><td><strong>8.77&times;</strong></td><td>218&times;</td><td><strong>44.5&times;</strong></td></tr>
+      <tr><td><strong>h300 Order 4</strong> (N=3, 300k tets)</td><td>54.0M</td><td>2.74 GB</td><td>2.74 GDOF/s</td><td><strong>1.62&times;</strong></td><td><strong>4.56&times;</strong></td><td><strong>5.69&times;</strong></td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td></tr>
+      <tr><td><strong>h300 Order 5</strong> (N=4, 300k tets)</td><td>94.6M</td><td>6.08 GB</td><td>1.51 GDOF/s</td><td><strong>1.74&times;</strong></td><td><strong>4.12&times;</strong></td><td><strong>5.15&times;</strong></td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td></tr>
+    </tbody>
+  </table>
+
+  <h2>2. Closed-Form &epsilon; = 0 Stabilized Predictor Weights (Theorem 2)</h2>
+  <table>
+    <thead>
+      <tr><th>Degree N</th><th>Order</th><th>K<sub>pred</sub></th><th>Exact Predictor Weights c<sup>pred</sup> = (c<sub>1</sub>, &hellip;, c<sub>K</sub>)</th><th>Y<sub>im</sub></th><th>X<sub>re</sub></th><th>Bloch max|&lambda;|&minus;1 (C=0.05..0.50)</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>N = 3</strong></td><td>4</td><td>3</td><td><code>(1, 1/2, 1/6)</code></td><td>2.8284</td><td>2.7853</td><td>2.22&times;10<sup>&minus;16</sup></td></tr>
+      <tr><td><strong>N = 4</strong></td><td>5</td><td>5</td><td><code>(1, 1/2, 1/6, 1/24, 2/125)</code></td><td>1.3690</td><td>2.8685</td><td>2.22&times;10<sup>&minus;16</sup></td></tr>
+      <tr><td><strong>N = 5</strong></td><td>6 (SeisSol O6)</td><td>6</td><td><code>(1, 1/2, 1/6, 1/24, 1/120, 7/4320)</code></td><td>2.2785</td><td>3.7503</td><td>2.22&times;10<sup>&minus;16</sup></td></tr>
+    </tbody>
+  </table>
+
+  <h2>3. Verification &amp; Speedup Figures (2D Unstructured Triangles &amp; 3D NVIDIA A100 GPU)</h2>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig1_imaginary_axis_stability.png" alt="Complex-plane stability regions and imaginary-axis amplification excess for Orders 3 to 6">
+    <figcaption><strong>Figure 1:</strong> Complex-plane stability boundaries and imaginary-axis M mod 4 dichotomy for standard Taylor predictors versus stabilized FC-WB-ADER weights (c<sub>5</sub>=2/125, c<sub>6</sub>=7/4320, &epsilon; = 0).</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig2_convergence_2d_3d.png" alt="2D triangular and 3D CUDA tetrahedral GTS and multi-rate LTS convergence">
+    <figcaption><strong>Figure 2:</strong> (a) 2D unstructured triangular GTS and 2:1 LTS temporal convergence (4.00, 5.01, 6.02&ndash;6.05 vs. 2.00 for lagged). (b) 3D FP64 CUDA A100 tetrahedral GTS, 2:1 LTS, and 4:1 LTS full-state convergence.</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig3_bloch_and_lts_spectra.png" alt="Unstructured Bloch stability scan and full-mesh 2:1 LTS spectrum">
+    <figcaption><strong>Figure 3:</strong> Unstructured oblique-triangle Bloch scan (2.22&times;10<sup>&minus;16</sup> across C &isin; [0.05, 0.50] for N=3,4,5) and full-mesh 2:1 LTS macrostep spectrum &amp; nullspace defect (&le; 1.87&times;10<sup>&minus;15</sup>).</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig4_multirate_lts_stability_2d_3d.png" alt="2D 6-level LTS and 3D 5-cluster TPV5 tetrahedral LTS stability">
+    <figcaption><strong>Figure 4:</strong> (a) 2D 6-level (1:2:4:8:16:32) LTS coarse-cluster stiff-damping blowup (5.17&times;10<sup>46</sup>) vs. monotonic stability of FC-WB-ADER-LTS (0.506 E<sub>0</sub>). (b) 3D NVIDIA A100 5-cluster TPV5 tetrahedral LTS energy ratios at Orders 4 and 6.</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig5_equilibrium_and_3d_barrier.png" alt="Discontinuous static equilibrium drift and 2D/3D near-critical fault barrier spurious slip">
+    <figcaption><strong>Figure 5:</strong> Discontinuous static equilibrium one-step drift (O(&Delta;t<sup>2</sup>) for local CK vs. machine precision for FC-WB-ADER-LTS) and near-critical barrier (&delta;=10<sup>&minus;4</sup>) spurious slip across 2D triangles and 3D A100 tetrahedra (exact 0.0 m vs. 7.19&times;10<sup>&minus;2</sup> m in 3D LTS4 for upwind).</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig6_dynamic_rupture_80s_lts.png" alt="2D 80-second dynamic rupture under 1:2:4 multi-rate LTS">
+    <figcaption><strong>Figure 6:</strong> 80 s dynamic rupture on K=2208 graded 1:2:4 unstructured LTS triangles (N=3, 5, zero sponge): wb+local_ck blows up at t=6.32 s, whereas FC-WB-ADER-LTS4 achieves 2.7&times;&ndash;3.8&times; lower RMS slip error than upwind and exact zero post-arrest creep.</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig7_3d_tpv5_rupture_lts.png" alt="Full 30-second 3D SCEC TPV5 dynamic rupture under 5-cluster tetrahedral LTS on NVIDIA A100">
+    <figcaption><strong>Figure 7:</strong> Full 30 s 3D SCEC TPV5 dynamic rupture on 116,142 unstructured graded tetrahedra (5-cluster 1:2:4:8:16 LTS, 1.09 GB VRAM, 429.4 s on 1 A100): smooth physical slip (5.72 m) and exact 0.0 m post-arrest creep over 20&ndash;30 s across all 41,837 active fault nodes, whereas lagged+eps (0.305 s) and wb+local_ck (2.54 s) blow up and upwind creeps 0.811 m across 1,795 nodes.</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig8_multirate_lts_gpu_speedup.png" alt="Three-tier LTS, normal-CFL, and NVIDIA A100 GPU vs 48-core EPYC CPU speedup ratios">
+    <figcaption><strong>Figure 8:</strong> Three-tier IEEE FP64 speedup analysis: (a) 1.62&ndash;2.60&times; multi-rate LTS speedup over GTS and 4.12&ndash;7.17&times; over small-CFL GTS fallback up to 94.6M DOFs; (b) 7.45&ndash;8.77&times; GPU speedup over a 48-core AMD EPYC server (218&ndash;249&times; over 1 core) and 41.1&ndash;44.5&times; combined speedup; (c) 30 s 3D TPV5 wall-clock runtime waterfall reducing 5.05 hr (48-core CPU) to 7.16 min (1 A100).</figcaption>
+  </figure>
+
+  <h2>4. Citation</h2>
+  <pre>@misc{Fang2026_FC_WB_ADER_LTS,
+  author       = {Fang, Haiqing},
+  title        = {Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture},
+  year         = {2026},
+  month        = {11},
+  howpublished = {Preprint and Open-Source Software, Southern University of Science and Technology},
+  url          = {https://github.com/Haiqing-Fang/wb_ader_dg}
+}</pre>
+</body>
+</html>

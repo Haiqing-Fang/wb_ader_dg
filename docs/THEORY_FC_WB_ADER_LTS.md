@@ -128,60 +128,63 @@ G = P_M(\Delta t\, L), \qquad P_M(z) = 1 + z + \sum_{k=1}^{K_{\text{pred}}} \fra
 $$
 In WB elastodynamics ($\alpha_v = 1, \alpha_\sigma = 0, \varepsilon = 0$), shear waves polarized/propagating such that $[v] = 0$ across faces (as well as low-wavenumber acoustic/elastic Bloch modes $kh \to 0$) possess eigenvalues sitting **directly on the pure imaginary axis** $z = i y$ ($y \in \mathbb{R}$).
 
-For standard degree-$M$ Taylor polynomials $P_M^{\text{Tay}}(z) = \sum_{m=0}^M \frac{z^m}{m!}$, differentiating $|P_M^{\text{Tay}}(iy)|^2 = P_M^{\text{Tay}}(iy) P_M^{\text{Tay}}(-iy)$ yields the classical identity
+For standard degree-$M$ Taylor polynomials $P_M^{\text{Tay}}(z) = \sum_{m=0}^M \frac{z^m}{m!}$, noting $\frac{d}{dy} P_M^{\text{Tay}}(iy) = i\bigl(P_M^{\text{Tay}}(iy) - \frac{(iy)^M}{M!}\bigr)$ and differentiating $|P_M^{\text{Tay}}(iy)|^2 = P_M^{\text{Tay}}(iy) P_M^{\text{Tay}}(-iy)$ yields the exact identity
 $$
-\frac{d}{dy}\bigl|P_M^{\text{Tay}}(iy)\bigr|^2 = 2\operatorname{Re}\!\left(i P_M^{\text{Tay}}(-iy)\left[P_M^{\text{Tay}}(iy) - \frac{(iy)^M}{M!}\right]\right) = -2\operatorname{Im}\!\left(\frac{(iy)^M}{M!} P_M^{\text{Tay}}(-iy)\right).
+\frac{d}{dy}\bigl|P_M^{\text{Tay}}(iy)\bigr|^2 = 2\operatorname{Re}\!\left(i P_M^{\text{Tay}}(-iy)\left[P_M^{\text{Tay}}(iy) - \frac{(iy)^M}{M!}\right]\right) = +2\operatorname{Im}\!\left(\frac{(iy)^M}{M!} P_M^{\text{Tay}}(-iy)\right).
 \tag{4.2}
 $$
-Since $P_M^{\text{Tay}}(-iy) = e^{-iy} + O(y^{M+1})$ and $(iy)^M e^{-iy} = i^M y^M (1 - iy + O(y^2))$, matching the lowest surviving odd power $y^{M+1}$ in (4.2) and integrating from $0$ to $y$ proves the **exact $M \pmod 4$ dichotomy**:
+Since $P_M^{\text{Tay}}(-iy) = e^{-iy} + O(y^{M+1})$ and $(iy)^M e^{-iy} = i^M y^M (1 - iy + O(y^2))$, integrating from $0$ to $y$ proves the **exact $M \pmod 4$ dichotomy**:
 - If $M$ is **odd** ($M = 2q + 1$), $i^M = (-1)^q i$, so $\operatorname{Im}(i^M y^M \cdot 1) = (-1)^q y^M$:
   $$
-  \bigl|P_{2q+1}^{\text{Tay}}(iy)\bigr|^2 = 1 - \frac{2(-1)^q}{(2q+1)(2q+1)!}\, y^{2q+2} + O(y^{2q+4}).
+  \bigl|P_{2q+1}^{\text{Tay}}(iy)\bigr|^2 = 1 + \frac{2(-1)^q}{(2q+2)!}\, y^{2q+2} + O(y^{2q+4}).
   \tag{4.3a}
   $$
   - $M = 3$ ($q=1$, $N=2$, **Order 3**): $|P_3^{\text{Tay}}(iy)|^2 = 1 - \frac{y^4}{12} + \frac{y^6}{36} \le 1$ for $|y| \le \sqrt{3} \approx 1.7321$ (**STABLE**).
-  - $M = 5$ ($q=2$, $N=4$, **Order 5**): $|P_5^{\text{Tay}}(iy)|^2 = 1 + \frac{y^6}{360} - \frac{y^8}{1440} + \frac{y^{10}}{14400} > 1$ for $0 < |y| < 2$ (**UNSTABLE**!).
+  - $M = 5$ ($q=2$, $N=4$, **Order 5**): $|P_5^{\text{Tay}}(iy)|^2 = 1 + \frac{y^6}{360} - \frac{y^8}{960} + \frac{y^{10}}{14400} > 1$ for $0 < |y| < 1.8625$ (**UNSTABLE**!).
   - $M = 7$ ($q=3$, **7-stage**): $|P_7^{\text{Tay}}(iy)|^2 = 1 - \frac{y^8}{20160} + O(y^{10}) \le 1$ for $|y| \le 1.7644$ (**STABLE**).
-- If $M$ is **even** ($M = 2q$), $i^M = (-1)^q$, so the $y^M$ term is real and the leading imaginary part comes from $(-1)^q y^M (-iy) = -(-1)^q i y^{M+1}$ (checked against the $y^{M+1}$ remainder of $P_M^{\text{Tay}}(-iy) - e^{-iy} = -\frac{(-iy)^{M+1}}{(M+1)!}$, giving net coefficient $(-1)^q\bigl(1 - \dots\bigr)$):
-  Explicit expansion gives:
+- If $M$ is **even** ($M = 2q$), $i^M = (-1)^q$, so the $y^M$ term is real and the leading imaginary contribution comes at order $y^{M+1}$:
   - $M = 4$ ($N=3$, **Order 4**): $|P_4^{\text{Tay}}(iy)|^2 = 1 - \frac{y^6}{72} + \frac{y^8}{576} \le 1$ for $|y| \le 2\sqrt{2} \approx 2.8284$ (**STABLE**!).
-  - $M = 6$ ($N=5$, **SeisSol Order 6**): $|P_6^{\text{Tay}}(iy)|^2 = 1 + \frac{y^8}{2880} - \frac{y^{10}}{25200} + \frac{y^{12}}{518400} > 1$ for $0 < |y| < 0.07$ and small $y$ (**UNSTABLE**—note this also explains why even *upwind* 6th-order ADER-DG exhibits $+6.4\times 10^{-8}\dots +2.5\times 10^{-5}$ Bloch growth on low-$kh$ waves where upwind $(kh)^{12}$ dissipation is weaker than $+y^8/5760$!).
+  - $M = 6$ ($N=5$, **SeisSol Order 6**):
+    $$
+    \bigl|P_6^{\text{Tay}}(iy)\bigr|^2 = 1 + \frac{y^8}{2880} - \frac{y^{10}}{21600} + \frac{y^{12}}{518400} = 1 + \frac{y^8\bigl((y^2 - 12)^2 + 36\bigr)}{518400} > 1 \quad \forall\, y \in \mathbb{R}\setminus\{0\}
+    $$
+    (**UNSTABLE FOR ALL NONZERO $y$**—explaining both the SeisSol PR `#1530` Order-6 shear-centered blowup and the low-$kh$ Bloch growth $+6.4\times 10^{-8}\dots +2.5\times 10^{-5}$ of 6th-order upwind ADER-DG where upwind $(kh)^{12}$ dissipation is weaker than $+y^8/5760$!).
   - $M = 8$: $|P_8^{\text{Tay}}(iy)|^2 = 1 - \frac{y^{10}}{201600} + O(y^{12}) \le 1$ for $|y| \le 3.3951$ (**STABLE**).
 
 ### 4.2 Theorem 2: Exact 1-Extra-Stage Stabilized Predictor Weights for $N = 3, 4, 5$
 
-> **Theorem 2 (Full $(N+1)$-th Order Space-Time Accuracy & Exact $\varepsilon = 0$ Spectral Stability).**
+> **Theorem 2 (Full $(N+1)$-th Order Accuracy & Exact $\varepsilon = 0$ Spectral Stability).**
 > *Define the `FC-WB-ADER` predictor weights $c^{\text{pred}} = (c_1^{\text{pred}}, \dots, c_{K_{\text{pred}}}^{\text{pred}})$ with $Q_t = N + 1$ Gauss–Legendre quadrature points as:*
 > 1. **$N = 3$ (Order 4, $M = 4$, $K_{\text{pred}} = 3$)**:
 >    $$
->    c^{\text{pred}}_{(N=3)} = \left(1,\ \frac{1}{2},\ \frac{1}{6}\right) \implies P_4(z) = \sum_{m=0}^4 \frac{z^m}{m!}, \quad Y_{\text{im}} = 2\sqrt{2} \approx 2.8284,\ X_{\text{re}} = 2.7852.
+>    c^{\text{pred}}_{(N=3)} = \left(1,\ \frac{1}{2},\ \frac{1}{6}\right) \implies P_4(z) = \sum_{m=0}^4 \frac{z^m}{m!}, \quad Y_{\text{im}} = 2\sqrt{2} \approx 2.8284,\ X_{\text{re}} = 2.7853.
 >    \tag{4.4}
 >    $$
 > 2. **$N = 4$ (Order 5, $M = 6$, $K_{\text{pred}} = 5$, 1 stabilized stage $a_6 = \frac{1}{375} > \frac{1}{720}$)**:
 >    $$
->    c^{\text{pred}}_{(N=4)} = \left(1,\ \frac{1}{2},\ \frac{1}{6},\ \frac{1}{24},\ \frac{2}{125}\right) \implies \bigl|P_6^{\text{stab}}(iy)\bigr|^2 = 1 - \frac{7}{2700}y^6 + O(y^8) \le 1 \quad (|y| \le Y_{\text{im}} = 1.3689,\ X_{\text{re}} = 2.8684).
+>    c^{\text{pred}}_{(N=4)} = \left(1,\ \frac{1}{2},\ \frac{1}{6},\ \frac{1}{24},\ \frac{2}{125}\right) \implies \bigl|P_6^{\text{stab}}(iy)\bigr|^2 = 1 - \frac{23}{9000}y^6 + \frac{13}{8000}y^8 - \frac{11}{72000}y^{10} + \frac{1}{140625}y^{12} \le 1 \quad (|y| \le Y_{\text{im}} = 1.3690,\ X_{\text{re}} = 2.8685).
 >    \tag{4.5}
 >    $$
 > 3. **$N = 5$ (Order 6 = SeisSol O6, $M = 7$, $K_{\text{pred}} = 6$, 1 stabilized stage $a_7 = \frac{1}{4320} > \frac{1}{5760}$)**:
 >    $$
->    c^{\text{pred}}_{(N=5)} = \left(1,\ \frac{1}{2},\ \frac{1}{6},\ \frac{1}{24},\ \frac{1}{120},\ \frac{7}{4320}\right) \implies \bigl|P_7^{\text{stab}}(iy)\bigr|^2 = 1 - \frac{5}{43200}y^8 + O(y^{10}) \le 1 \quad (|y| \le Y_{\text{im}} = 2.2785,\ X_{\text{re}} = 3.7502).
+>    c^{\text{pred}}_{(N=5)} = \left(1,\ \frac{1}{2},\ \frac{1}{6},\ \frac{1}{24},\ \frac{1}{120},\ \frac{7}{4320}\right) \implies \bigl|P_7^{\text{stab}}(iy)\bigr|^2 = 1 - \frac{1}{8640}y^8 + \frac{1}{32400}y^{10} - \frac{1}{518400}y^{12} + \frac{1}{18662400}y^{14} \le 1 \quad (|y| \le Y_{\text{im}} = 2.2785,\ X_{\text{re}} = 3.7503).
 >    \tag{4.6}
 >    $$
 > *Then with **zero artificial volume damping ($\varepsilon \equiv 0$)**:*
-> - *(a) **GTS & Multi-Rate LTS Order $(N+1)$**: Because $c_k^{\text{pred}} = \frac{1}{k!}$ holds **exactly** for all $k = 1, \dots, N$ (and $2Q_t - 1 = 2N + 1 \ge K_{\text{pred}}$), $a_m = \frac{1}{m!}$ for $m = 0, \dots, N+1$, so $\tilde q_c(\tau) - q(t^n + \tau) = O(\tau^{N+1})$ at every subinterval point and $P_M(z) - e^z = O(z^{N+2})$, guaranteeing **full $(N+1)$-th order temporal accuracy** in both GTS and arbitrary $2^L$ LTS.*
+> - *(a) **GTS & Multi-Rate LTS Order $(N+1)$ (Linear, Locked, & Constant-Strength Regimes)**: Because $c_k^{\text{pred}} = \frac{1}{k!}$ holds **exactly** for all $k = 1, \dots, N$ (and $2Q_t - 1 = 2N + 1 \ge K_{\text{pred}}$), $a_m = \frac{1}{m!}$ for $m = 0, \dots, N+1$, so $\tilde q_c(\tau) - q(t^n + \tau) = O(\tau^{N+1})$ at every subinterval point and $P_M(z) - e^z = O(z^{N+2})$, guaranteeing **full $(N+1)$-th order temporal accuracy** in GTS and arbitrary $2^L$ LTS for linear elastodynamics, locked faults, and constant-strength sliding ($S'(D) = 0$). (During active slip-weakening where $S'(D) \neq 0$, freezing $S(D^n)$ in predictor stages $k \ge 2$ preserves exact static equilibria and spectral stability while yielding first-order local accuracy across the active weakening zone unless coupled with higher time derivatives of $D$.)*
 > - *(b) **Strict $\varepsilon = 0$ Spectral Stability**: Because $\{z \in \mathbb{C} : |P_M(z)| \le 1\}$ contains both $[-X_{\text{re}}, 0]$ on the negative real axis and $[-i Y_{\text{im}}, i Y_{\text{im}}]$ on the imaginary axis (along with the intervening left-half-plane DG penalty kidney), $\max_{\lambda \in \sigma(L)} |P_M(\Delta t \lambda)| \le 1$ holds strictly up to normal Courant numbers $C_{\max} \approx 0.45\text{--}0.52$ ($2r_{\text{in}}$ convention).*
 
 **Proof of (4.5)–(4.6).**
 - For $N=4$ ($M=6$, $a_0..a_5 = 1/m!$ and free $a_6 > 0$): $\operatorname{Re} P_6^{\text{stab}}(iy) = 1 - \frac{y^2}{2} + \frac{y^4}{24} - a_6 y^6$ and $\operatorname{Im} P_6^{\text{stab}}(iy) = y - \frac{y^3}{6} + \frac{y^5}{120}$, so
   $$
-  \bigl|P_6^{\text{stab}}(iy)\bigr|^2 = 1 + \left(\frac{1}{360} - 2a_6\right) y^6 + \left(a_6 - \frac{1}{1440}\right) y^8 + \left(\frac{1}{14400} - \frac{a_6}{12}\right) y^{10} + a_6^2 y^{12}.
+  \bigl|P_6^{\text{stab}}(iy)\bigr|^2 = 1 + \left(\frac{1}{360} - 2a_6\right) y^6 + \left(a_6 - \frac{1}{960}\right) y^8 + \left(\frac{1}{14400} - \frac{a_6}{12}\right) y^{10} + a_6^2 y^{12}.
   $$
-  Any $a_6 > \frac{1}{720}$ makes the leading $y^6$ term strictly negative; $a_6 = \frac{1}{375}$ ($c_5^{\text{pred}} = 6 a_6 = \frac{2}{125}$) maximizes the joint Courant limit across the WB DG Bloch kidney ($C_{\max} = 0.4468$).
+  Any $a_6 > \frac{1}{720}$ makes the leading $y^6$ term strictly negative; $a_6 = \frac{1}{375}$ ($c_5^{\text{pred}} = 6 a_6 = \frac{2}{125}$) yields the exact rational coefficients in (4.5) with $Y_{\text{im}} = 1.3690$ and $X_{\text{re}} = 2.8685$.
 - For $N=5$ ($M=7$, $a_0..a_6 = 1/m!$ and free $a_7 > 0$): $\operatorname{Re} P_7^{\text{stab}}(iy) = 1 - \frac{y^2}{2} + \frac{y^4}{24} - \frac{y^6}{720}$ and $\operatorname{Im} P_7^{\text{stab}}(iy) = y - \frac{y^3}{6} + \frac{y^5}{120} - a_7 y^7$, so
   $$
-  \bigl|P_7^{\text{stab}}(iy)\bigr|^2 = 1 + \left(\frac{1}{2880} - 2a_7\right) y^8 + \left(\frac{a_7}{3} - \frac{1}{25200}\right) y^{10} + \left(\frac{1}{518400} - \frac{a_7}{60}\right) y^{12} + a_7^2 y^{14}.
+  \bigl|P_7^{\text{stab}}(iy)\bigr|^2 = 1 + \left(\frac{1}{2880} - 2a_7\right) y^8 + \left(\frac{a_7}{3} - \frac{1}{21600}\right) y^{10} + \left(\frac{1}{518400} - \frac{a_7}{60}\right) y^{12} + a_7^2 y^{14}.
   $$
-  Any $a_7 > \frac{1}{5760}$ stabilizes the imaginary axis; while standard $M=7$ Taylor ($a_7 = \frac{1}{5040}, c_6 = \frac{1}{720}$) already gives $Y_{\text{im}} = 1.7644$, choosing $a_7 = \frac{1}{4320}$ ($c_6^{\text{pred}} = 7 a_7 = \frac{7}{4320}$) widens $Y_{\text{im}}$ by $+29\%$ to $2.2785$ while maintaining $X_{\text{re}} = 3.7502$ and raising the full WB DG Courant limit to $C_{\max} = 0.5173$ with $K_{\text{pred}} = 6 \le 2Q_t - 1 = 11$. $\blacksquare$
+  Any $a_7 > \frac{1}{5760}$ stabilizes the imaginary axis; while standard $M=7$ Taylor ($a_7 = \frac{1}{5040}, c_6 = \frac{1}{720}$) gives $Y_{\text{im}} = 1.7644$, choosing $a_7 = \frac{1}{4320}$ ($c_6^{\text{pred}} = 7 a_7 = \frac{7}{4320}$) widens $Y_{\text{im}}$ by $+29\%$ to $2.2785$ while maintaining $X_{\text{re}} = 3.7503$ with $K_{\text{pred}} = 6 \le 2Q_t - 1 = 11$. $\blacksquare$
 
 > **Corollary 2.1 (Compatible Nullspace Initialization on Unstructured Simplices).**
 > *Because $\partial_t \boldsymbol{\sigma}_h = \mathcal G_h^{\text{WB}}(v_h)$ evolves strictly inside $\operatorname{Range}(\mathcal G_h^{\text{WB}}) = (\ker \mathcal D_h^{\text{WB}})^\perp$, independent $L^2$ projection of an initial stress $\boldsymbol{\sigma}_{\text{ex}}(0) \neq \mathbf{0}$ onto discontinuous simplices deposits a stationary projection residual $\Pi_h \boldsymbol{\sigma}_{\text{ex}}(0) - \mathcal G_h^{\text{WB}}(\Pi_h u_0) = O(h^N)$ into $\ker(\mathcal L_{\text{WB}})$ (which Theorem 1 preserves forever!). Initializing from a compatible displacement potential $\boldsymbol{\sigma}_h(0) = \mathcal G_h^{\text{WB}}(\Pi_h u_0)$ (e.g. a standing wave starting at $u(0) = \mathbf{0} \implies \boldsymbol{\sigma}(0) = \mathbf{0}$) eliminates nullspace pollution and recovers full $O(h^{N+1})$ velocity convergence (`4.43 -> 4.06` at $N=3$, `4.99` at $N=4$, `6.46 -> 6.01` at $N=5$ on distorted oblique triangles).*
@@ -241,8 +244,45 @@ All scripts and raw JSON artifacts for the convergence and spectral proofs (`v0.
    - `wb + lagged + global_eps` baseline under **6-level LTS**: **BLOWS UP** to $E_{\text{end}} = 5.17 \times 10^{46}$ (amplification $2.52\times$ per macrostep)!
    - **`FC-WB-ADER-LTS` ($\varepsilon = 0$)** under **6-level LTS** on the exact same mesh & CFL: **100% STABLE** ($E_{\text{end}} = 0.5056 \le E_0$, monotonically non-increasing)!
 
-### 6.3 Discontinuous Static Equilibrium & Near-Critical Fault Barrier Summary ($\delta = 10^{-4}$, 1:2:4 Unstructured Fault Triangles)
-On a $K = 366$ graded 1:2:4 unstructured non-axis-aligned triangular fault mesh ($|n_y| \in [0.306, 0.668]$) initialized with a discontinuous WB static equilibrium (interior traction jump $\max |[s_n]| = 1.98\times 10^{-2}$ at $N=3$, $1.91\times 10^{-2}$ at $N=5$; initial residual $\|\mathcal L_{\text{WB}}(q_s)\|_\infty = 1.75\times 10^{-15}$ at $N=3$ and $2.65\times 10^{-15}$ at $N=5$):
-- `wb + local_ck`: 1-step relative drift `8.99e-6` ($N=3$) and `6.22e-6` ($N=5$) at $C=0.05$, with **exact $4.00\times$ doubling ratios ($O(\Delta t^2)$)**, triggering `6.10e-6` ($N=3$) and `1.23e-5` ($N=5$) false slip in 40 steps at $\delta = 10^{-4}$.
-- `upwind + local_ck` (1:2:4 LTS, $C=0.35$): oblique fault-incident faces dissipate $[\sigma_y]$, driving **`1.80e-2` ($N=3$) and `1.59e-3` ($N=5$) spurious slip** in 40 steps at $\delta = 10^{-4}$.
-- **`FC-WB-ADER` ($\varepsilon = 0$, $C = 0.38$)**: 1-step relative drift **`5.36e-16`–`6.08e-16` (GTS), `9.79e-16`–`1.09e-15` (2:1 LTS), `1.47e-15`–`1.73e-15` (1:2:4 LTS)**, and **EXACT `0.000000e+00` spurious slip** over 40 macrosteps across all three (full 2D/3D dynamic rupture scripts and benchmarks follow in `v1.0-preprint`).
+### 6.3 Discontinuous Static Equilibrium, $t = 80$ Dynamic Rupture & Post-Arrest Near-Critical Barrier (`results/g1_g4_fault_rupture_lts.json`)
+- **Gate G1 (Discontinuous Static Equilibrium on $K = 366$ Graded 1:2:4 Unstructured Fault Triangles, $|n_y| \in [0.331, 0.654]$)**:
+  - Constructed discontinuous WB equilibrium with interior traction jump $\max |[s_n]| = 1.98\times 10^{-2}$ ($N=3$) and $1.91\times 10^{-2}$ ($N=5$), initial residual $\|\mathcal L_{\text{WB}}(q_s)\|_\infty = 1.75\times 10^{-15}$ ($N=3$) and $2.65\times 10^{-15}$ ($N=5$).
+  - `wb + local_ck`: 1-step relative drift `8.99e-6` ($N=3$) and `6.22e-6` ($N=5$) at $C=0.05$, with **exact $4.00\times$ doubling ratios ($O(\Delta t^2)$)**, triggering `6.10e-6` ($N=3$) and `1.23e-5` ($N=5$) false slip in 40 steps at $\delta = 10^{-4}$.
+  - `upwind + local_ck` (1:2:4 LTS, $C=0.35$): oblique fault-incident faces dissipate $[\sigma_y]$, driving **`1.80e-2` ($N=3$) and `1.59e-3` ($N=5$) spurious slip** in 40 steps at $\delta = 10^{-4}$.
+  - **`FC-WB-ADER` ($\varepsilon = 0$, $C = 0.38$)**: 1-step relative drift **`5.36e-16`–`6.08e-16` (GTS), `9.79e-16`–`1.09e-15` (2:1 LTS), `1.47e-15`–`1.73e-15` (1:2:4 LTS)**, and **EXACT `0.000000e+00` spurious slip** over 40 macrosteps across all three!
+- **Gate G4 ($t = 80$ Dynamic Rupture & Self-Generated Post-Arrest Near-Critical Barrier on $K = 2208$ Graded 1:2:4 Unstructured LTS Triangles, $|n_y| \in [0.306, 0.668]$, $C = 0.38$, Zero Sponge)**:
+  - `wb + local_ck` (1:2:4 LTS): **BLOWS UP** at $t = 24.70$ ($N=3$) and $t = 6.32$ ($N=5$).
+  - **`FC-WB-ADER-LTS4` ($\varepsilon = 0$)**: stably reaches $t = 80$ with `3.8x` ($N=3$: `2.59e-4` vs `9.94e-4`) and `2.7x` ($N=5$: `1.22e-4` vs `3.34e-4`) lower RMS slip error relative to GTS RK4 than `upwind + local_ck`, and exact `0.0` post-arrest slip (`dD(55–80) = 0.0`, `V_end = 0.0`).
+  - On the self-generated settled arrested rupture state ($\|\mathcal L_{\text{WB}}\|_\infty \le 2.64\times 10^{-8}$) continued for $\Delta t_{\text{phys}} = 4.0$ with a near-critical barrier ($\delta = 10^{-4}$): `wb + local_ck` (GTS, $C=0.05$) slips `2.03e-5` ($N=3$) / `5.36e-5` ($N=5$), `upwind + local_ck` (LTS4, $C=0.38$) slips **`2.89e-2` ($N=3$) / `2.64e-2` ($N=5$)**, and **`FC-WB-ADER-LTS4` ($\varepsilon = 0, C=0.38$) achieves EXACT `0.000000e+00` spurious slip for both $N=3$ and $N=5$**!
+
+---
+
+## 7. Three-Dimensional Native FP64 CUDA C++ GPU Verification, Full 30 s SCEC TPV5 Rupture, and Three-Tier Speedup Analysis (`code/cuda3d/`)
+
+All 3D benchmarks were executed in native IEEE FP64 precision on a single **NVIDIA A100-SXM4-80GB GPU** (compared directly against a dual-socket **48-core AMD EPYC 7F72** OpenMP FP64 CPU implementation verified to `< 2.8e-13` relative $L^\infty$ residual agreement).
+
+### 7.1 High-Order 3D Tetrahedral Convergence & Discontinuous Static Equilibria (`test1_wave_conv_3d.json`, `test2_eq_fixed_point_3d.json`)
+- **3D Temporal Convergence** ($N=3, 4, 5$, $\varepsilon \equiv 0$): `FC-WB-ADER-LTS` recovers exact temporal orders **4.01, 5.01, 6.02** (GTS), **4.01, 4.99, 6.01** (2:1 LTS), and **4.00** (4:1 LTS), whereas `wb + lagged` collapses to **2.00** across all degrees. Simultaneous $(h, \Delta t)$ refinement up to `24,576` tetrahedra yields full-state $L^2$ rates **4.03** ($N=3$), **4.84** ($N=4$), and **5.76** ($N=5$).
+- **3D Static Equilibrium & 40-Node Near-Critical Barrier ($\delta = 10^{-4}$ MPa)**: On a graded 3D tetrahedral fault mesh ($\mathrm{res}_{\mathrm{WB,scaled}} = 2.62\times 10^{-13}$), `wb + local_ck` exhibits exact $O(\Delta t^2)$ drift (`4.0000x` doubling ratios) and slips `2.85e-4 m` across `39/40` nodes at $C=0.10$; `upwind + local_ck` (4:1 LTS, $C=0.38$) slips **`7.19e-2 m` across all `40/40` nodes**; **`FC-WB-ADER-LTS` ($\varepsilon \equiv 0$, $C=0.38$)** holds drift at `2.89e-15`–`1.32e-13` and achieves **exact `0.000000e+00 m` across `0/40` nodes** in GTS, 2:1 LTS, and 4:1 LTS.
+
+### 7.2 3D 5-Cluster TPV5 LTS Stability & Full 30 s Dynamic Rupture (`test_g3_p4b_lts_3d.json`, `tpv5_h500_*.json`)
+- **Locked 5-Cluster TPV5 Tetrahedral LTS Stability (`tpv5_lts_h500.msh`, `116,142` tets, `1:2:4:8:16` clusters)**:
+  - `wb + local_ck` blows up (`1.28e6x` at O4, `5.32e10x` at O6).
+  - `wb + lagged + global_eps` stays bounded in GTS (`0.539` / `0.671`) yet blows up in 10–15 macrosteps under 5-cluster LTS (`7.51e13x` at O4, `2.16e10x` at O6, $\Gamma\Delta t_{\max} \approx 4.0 > X_{\mathrm{re}}$).
+  - **`FC-WB-ADER-LTS` ($\varepsilon \equiv 0$)** stays strictly bounded (`0.405 E_0` at O4, `0.503 E_0` at O6).
+- **Full 30 s 3D SCEC TPV5 Spontaneous Dynamic Rupture (`116,142` tets, `5,074` fault triangles, `41,837` active fault quadrature nodes, `20.9M` FP64 DOFs, 5-cluster LTS, $C=0.38$, `1.09 GB` VRAM)**:
+  - `wb + lagged + global_eps` (5-cl LTS): **blows up at `t = 0.305 s`** (45 macrosteps).
+  - `wb + local_ck` (5-cl LTS): **blows up at `t = 2.541 s`** (375 macrosteps).
+  - `upwind + local_ck` (5-cl LTS): reaches `30.0 s` (`323.3 s` wall time), but produces localized stress-jump edge spikes (`max D = 14.11 m`) and **`0.811 m` of spurious post-arrest slip (`t = 20–30 s`) across `1,795` fault nodes** (`max |V|(30 s) = 0.0665 m/s`) concentrated along the `62 MPa` heterogeneous barrier boundary.
+  - **`FC-WB-ADER-LTS` ($\varepsilon \equiv 0$, 5-cl LTS)**: completes all `30.0 s` (`4,427` macrosteps) in **`429.4 s` (`7.16 min`, `3.45 GDOF/s` effective LTS throughput)**, recovers smooth physical SCEC TPV5 slip (**`max D = 5.7215 m`**, matching GTS `CFL = 0.10` `5.7215 m` to 5 digits), and achieves **exact `0.000000e+00 m` post-arrest slip (`t = 20–30 s`) across `0 / 41,837` active fault nodes and `max |V|(30 s) = 0.000000e+00 m/s`**.
+
+### 7.3 Three-Tier Hardware & Algorithmic Speedup Benchmarks (`test4_speedup_bench_3d.json`)
+Measured directly on **1× NVIDIA A100-SXM4-80GB GPU** vs **Dual-Socket 48-Core AMD EPYC 7F72 OpenMP FP64 CPU** (verified CPU/GPU residual relative $L^\infty$ difference: `8.90e-14` at O4, `1.50e-13` at O5, `2.79e-13` at O6):
+
+| Case & Mesh (FP64 DOFs, 5 Clusters) | VRAM | Eff. A100 Throughput | **LTS vs GTS** (same CFL) | **LTS vs `ck`-GTS** (`CFL=0.10` / `0.08`) | **A100 vs 48c EPYC** (vs 1c) | **Combined: A100+LTS vs 48c `ck`-GTS 0.10** |
+|---|---:|---:|---:|---:|---:|---:|
+| `h500` O4 ($N=3$, `20.9M` DOFs, $R_{\text{th}}=3.02\times$) | `1.07 GB` | `3.48 GDOF/s` | **`2.18×`** | **`5.74×`** / **`7.17×`** | **`7.45×`** (`249×`) | **`42.7×`** (`5.05 hr` $\to$ `7.16 min`) |
+| `h500` O5 ($N=4$, `36.6M` DOFs, $R_{\text{th}}=3.02\times$) | `2.36 GB` | `1.91 GDOF/s` | **`2.23×`** | **`4.98×`** / **`6.22×`** | **`8.25×`** (`230×`) | **`41.1×`** |
+| `h500` O6 ($N=5$, `58.5M` DOFs, $R_{\text{th}}=3.02\times$) | `4.17 GB` | `1.34 GDOF/s` | **`2.60×`** | **`5.07×`** / **`6.34×`** | **`8.77×`** (`218×`) | **`44.5×`** |
+| `h300` O4 ($N=3$, `54.0M` DOFs, $R_{\text{th}}=2.32\times$) | `2.74 GB` | `2.74 GDOF/s` | **`1.62×`** | **`4.56×`** / **`5.69×`** | — | — |
+| `h300` O5 ($N=4$, `94.6M` DOFs, $R_{\text{th}}=2.32\times$) | `6.08 GB` | `1.51 GDOF/s` | **`1.74×`** | **`4.12×`** / **`5.15×`** | — | — |

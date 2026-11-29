@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Upwind-Type Dissipation of Stress Causes Spurious Slip on Frictional Faults in Dynamic Rupture Simulations — Fang et al. (2026)</title>
+  <meta name="description" content="Companion Paper I (2026) by Haiqing Fang, Changjiang Fang, Wenqiang Zhang, Zijia Wang, and Zhenguo Zhang: Cross-method analysis of finite-difference (CG-FDM, SBP-SAT) and discontinuous Galerkin (nodal DG, modal ADER-DG / SeisSol) schemes showing that upwind-type stress dissipation causes spurious slip on frictional faults and evaluating velocity-only well-balanced dissipation.">
+  <meta name="keywords" content="upwind dissipation of stress, spurious slip, frictional fault, dynamic rupture simulation, well-balanced dissipation, CG-FDM, fdfault, DRDG3D, SeisSol, TPV5, Parkfield TPV35, rate-and-state friction afterslip, restraining bend breakthrough, Haiqing Fang, Zhenguo Zhang">
+  <link rel="canonical" href="https://haiqing-fang.github.io/wb_ader_dg/paper1_spurious_slip.html">
+
+  <!-- Highwire Press / Google Scholar Academic Meta Tags -->
+  <meta name="citation_title" content="Upwind-Type Dissipation of Stress Causes Spurious Slip on Frictional Faults in Dynamic Rupture Simulations">
+  <meta name="citation_author" content="Fang, Haiqing">
+  <meta name="citation_author_institution" content="Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China">
+  <meta name="citation_author_orcid" content="0009-0008-2800-3541">
+  <meta name="citation_author" content="Fang, Changjiang">
+  <meta name="citation_author_institution" content="Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China">
+  <meta name="citation_author_orcid" content="0000-0002-3274-3357">
+  <meta name="citation_author" content="Zhang, Wenqiang">
+  <meta name="citation_author_institution" content="Department of Geophysics, Stanford University, Stanford, CA 94305, USA">
+  <meta name="citation_author_orcid" content="0000-0003-1568-1200">
+  <meta name="citation_author" content="Wang, Zijia">
+  <meta name="citation_author_institution" content="Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China">
+  <meta name="citation_author_orcid" content="0000-0002-2909-2741">
+  <meta name="citation_author" content="Zhang, Zhenguo">
+  <meta name="citation_author_institution" content="Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China">
+  <meta name="citation_author_orcid" content="0000-0002-0059-1766">
+  <meta name="citation_publication_date" content="2026/11/29">
+  <meta name="citation_online_date" content="2026/11/29">
+  <meta name="citation_pdf_url" content="https://haiqing-fang.github.io/wb_ader_dg/Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf">
+  <meta name="citation_public_url" content="https://haiqing-fang.github.io/wb_ader_dg/paper1_spurious_slip.html">
+  <meta name="citation_language" content="en">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "ScholarlyArticle",
+    "headline": "Upwind-Type Dissipation of Stress Causes Spurious Slip on Frictional Faults in Dynamic Rupture Simulations",
+    "author": [
+      {"@type": "Person", "name": "Haiqing Fang", "identifier": "https://orcid.org/0009-0008-2800-3541"},
+      {"@type": "Person", "name": "Changjiang Fang", "identifier": "https://orcid.org/0000-0002-3274-3357"},
+      {"@type": "Person", "name": "Wenqiang Zhang", "identifier": "https://orcid.org/0000-0003-1568-1200"},
+      {"@type": "Person", "name": "Zijia Wang", "identifier": "https://orcid.org/0000-0002-2909-2741"},
+      {"@type": "Person", "name": "Zhenguo Zhang", "identifier": "https://orcid.org/0000-0002-0059-1766"}
+    ],
+    "datePublished": "2026-11-29",
+    "url": "https://haiqing-fang.github.io/wb_ader_dg/paper1_spurious_slip.html",
+    "encoding": {
+      "@type": "MediaObject",
+      "encodingFormat": "application/pdf",
+      "contentUrl": "https://haiqing-fang.github.io/wb_ader_dg/Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf"
+    },
+    "abstract": "Rupture codes often damp grid-scale oscillations with upwind-type dissipation of particle velocity and stress. We show that its action on stress produces spurious slip on frictional faults. In four finite-difference (FD) and discontinuous Galerkin (DG) methods that dissipate stress, under linear slip weakening and constant loading, slip alternated between neighboring nodes or formed isolated spikes at initial-stress discontinuities and continued at arrested fronts; refinement did not remove these errors. Friction keeps jumps in the dissipated traction from decaying, and smoothing them forces slip through the fault boundary condition. Dissipating particle velocity alone preserves every static equilibrium of the nondissipative scheme. With such well-balanced (WB) dissipation, slip errors at the discontinuities fell by one to two orders of magnitude, arrested fronts came to rest, false breakthrough across a restraining double bend (which more than doubled seismic moment) disappeared, rate-and-state afterslip inflation vanished, and spurious shallow slip plus up to 36% near-fault vertical ground-velocity errors in the 2004 Parkfield benchmark were eliminated."
+  }
+  </script>
+
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1.25rem; line-height: 1.65; color: #1b2430; }
+    h1 { font-size: 1.7rem; line-height: 1.3; margin-bottom: 0.4rem; }
+    h2 { font-size: 1.28rem; border-bottom: 1px solid #dde3ea; padding-bottom: 0.25rem; margin-top: 2rem; }
+    .meta { color: #4a5568; font-size: 0.94rem; margin-bottom: 1.3rem; }
+    .btn { display: inline-block; background: #0969da; color: #fff; padding: 0.48rem 0.9rem; border-radius: 6px; font-weight: 600; margin-right: 0.6rem; margin-bottom: 0.5rem; text-decoration: none; }
+    .btn.alt { background: #1f883d; }
+    .btn.gray { background: #4a5568; }
+    .box { background: #f6f8fa; border-left: 4px solid #0969da; padding: 1rem 1.2rem; margin: 1.2rem 0; border-radius: 4px; }
+    figure { margin: 1.5rem 0; padding: 0.75rem; border: 1px solid #e1e6ec; border-radius: 6px; background: #fff; }
+    figure img { width: 100%; height: auto; display: block; }
+    figcaption { font-size: 0.88rem; color: #4a5568; margin-top: 0.55rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Upwind-Type Dissipation of Stress Causes Spurious Slip on Frictional Faults in Dynamic Rupture Simulations</h1>
+    <div class="meta">
+      <strong>Authors:</strong> Haiqing Fang<sup>1</sup> (ORCID 0009-0008-2800-3541), Changjiang Fang<sup>1</sup>, Wenqiang Zhang<sup>2</sup>, Zijia Wang<sup>1</sup>, Zhenguo Zhang<sup>1,3,4,*</sup><br>
+      <sup>1</sup>Department of Earth and Space Sciences, Southern University of Science and Technology (SUSTech), Shenzhen 518055, China; <sup>2</sup>Department of Geophysics, Stanford University, USA.<br>
+      <strong>Date:</strong> November 29, 2026 &nbsp;|&nbsp; <strong>Companion High-Order ADER-DG + LTS Paper II:</strong> <a href="index.html">FC-WB-ADER-LTS (Fang, 2026)</a>
+    </div>
+    <div>
+      <a class="btn" href="Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf">Download Full Manuscript PDF (2.4 MB)</a>
+      <a class="btn alt" href="https://github.com/Haiqing-Fang/wb_ader_dg/blob/main/papers/Paper1_Fang_etal_2026_Supporting_Information.pdf">Download Supporting Information PDF (2.6 MB)</a>
+      <a class="btn gray" href="index.html">Back to Paper II (FC-WB-ADER-LTS)</a>
+    </div>
+  </header>
+
+  <section class="box">
+    <strong>Key Points:</strong>
+    <ul>
+      <li>Upwind-type dissipation of stress drives spurious slip at arrested fronts and initial-stress discontinuities on frictional faults.</li>
+      <li>Friction keeps traction jumps from decaying, so smoothing them forces slip that grid refinement does not remove.</li>
+      <li>Dissipating particle velocity alone removes this spurious slip and prevents false rupture breakthrough across fault barriers.</li>
+    </ul>
+  </section>
+
+  <h2>Abstract</h2>
+  <p>Rupture codes often damp grid-scale oscillations with upwind-type dissipation of particle velocity and stress. We show that its action on stress produces spurious slip on frictional faults. In four finite-difference (FD) and discontinuous Galerkin (DG) methods that dissipate stress, under linear slip weakening and constant loading, slip alternated between neighboring nodes or formed isolated spikes at initial-stress discontinuities and continued at arrested fronts; refinement did not remove these errors. Friction keeps jumps in the dissipated traction from decaying, and smoothing them forces slip through the fault boundary condition. We derive this forcing for FD schemes and for upwind DG fluxes. Dissipating particle velocity alone preserves every static equilibrium of the nondissipative scheme. With such well-balanced (WB) dissipation, slip errors at the discontinuities fell by one to two orders of magnitude, arrested fronts came to rest in the FD methods and nearly so at the SeisSol stations, and propagation changed little; switching the stress term off and on stopped and restarted spurious slip. In a planar analog of a restraining double bend, spurious slip carried a rupture through the bend, more than doubling the seismic moment; with WB dissipation it stopped where a boundary-integral reference did. Under rate-and-state friction, stress dissipation overestimated afterslip. In the 2004 Parkfield benchmark, it produced spurious shallow slip and changed the near-fault vertical ground velocity by up to 36%.</p>
+
+  <h2>Selected Result Figures (All 18 Figures Archived in <code>figures/paper1_spurious_slip/</code>)</h2>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper1_spurious_slip/FIG_J_arrest_maps.png" alt="Spurious post-arrest slip maps across four finite-difference and discontinuous Galerkin rupture codes">
+    <figcaption><strong>Figure 1 (Arrested-Front Spurious Slip Across Four Methods):</strong> Late-time fault slip rates and post-arrest slip across CG-FDM, fdfault (SBP-SAT), DRDG3D (nodal DG), and SeisSol (modal ADER-DG).</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper1_spurious_slip/FIG_J_dgfaces_v5.png" alt="Discontinuous Galerkin face flux mechanism explaining upwind stress-jump dissipation onto frictional faults">
+    <figcaption><strong>Figure 2 (DG Face-Flux Mechanism):</strong> How upwind traction-jump dissipation on interior DG faces drives trial-traction forcing onto locked frictional faults, and how velocity-only well-balanced fluxes eliminate it.</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper1_spurious_slip/FIG_J_switch_main.png" alt="Causal switch experiment toggling stress dissipation off and on">
+    <figcaption><strong>Figure 3 (Causal On/Off Switch Experiment):</strong> Switching stress dissipation off immediately arrests spurious slip; switching it back on immediately restarts spurious slip.</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper1_spurious_slip/FIG_J_v5_codes_fix.png" alt="Well-balanced velocity-only fix across all four rupture simulation methods">
+    <figcaption><strong>Figure 4 (Cross-Code Well-Balanced Verification):</strong> Velocity-only well-balanced dissipation eliminates spurious post-arrest slip and reduces discontinuity errors by 1&ndash;2 orders of magnitude across all four methods.</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper1_spurious_slip/FIG_J_dbend_v7.png" alt="False rupture breakthrough across a restraining double bend eliminated by well-balanced dissipation">
+    <figcaption><strong>Figure 5 (Restraining Double-Bend False Breakthrough):</strong> Upwind stress dissipation drives spurious slip through a restraining double bend, more than doubling seismic moment; velocity-only WB dissipation stops precisely where the boundary-integral reference does.</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper1_spurious_slip/FIG_rs_afterslip_en.png" alt="Rate-and-state friction spurious afterslip inflation caused by upwind stress dissipation">
+    <figcaption><strong>Figure 6 (Rate-and-State Friction):</strong> Upwind stress dissipation artificially inflates postseismic afterslip relative to the boundary-integral reference; WB dissipation matches the reference.</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper1_spurious_slip/FIG_J_tpv35.png" alt="2004 Parkfield TPV35 spurious shallow slip and 36 percent near-fault vertical ground velocity distortion">
+    <figcaption><strong>Figure 7 (2004 Parkfield Benchmark, TPV35):</strong> Stress dissipation produces spurious shallow slip and alters near-fault vertical ground velocity by up to 36%.</figcaption>
+  </figure>
+
+  <p>Browse all 18 full-resolution Paper I figures at <a href="https://github.com/Haiqing-Fang/wb_ader_dg/tree/main/figures/paper1_spurious_slip">github.com/Haiqing-Fang/wb_ader_dg/tree/main/figures/paper1_spurious_slip</a>.</p>
+</body>
+</html>

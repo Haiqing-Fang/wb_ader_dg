@@ -1,0 +1,32 @@
+{
+  "upload_type": "software",
+  "publication_date": "2026-11-29",
+  "title": "FC-WB-ADER-LTS: Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping",
+  "creators": [
+    {
+      "name": "Fang, Haiqing",
+      "affiliation": "Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China",
+      "orcid": "0009-0008-2800-3541"
+    }
+  ],
+  "description": "<p>Software, mathematical proofs, verification benchmarks, and companion preprints for <strong>Full-Order Face-Coupled Well-Balanced ADER-DG with Multi-Rate Local Time Stepping (FC-WB-ADER-LTS, &epsilon; = 0)</strong>.</p><p><strong>Summary:</strong> Velocity-only well-balanced discontinuous Galerkin fluxes remove stress-jump dissipation across sub-threshold frictional faults, but pairing them with high-order ADER-DG and multi-rate Local Time Stepping (LTS) fails under element-local Cauchy&ndash;Kovalevskaya predictors and under first-stage-only lagged predictors with global modal damping. We formulate FC-WB-ADER-LTS (&epsilon; = 0), prove exact discrete equilibrium preservation across arbitrary 2<sup>L</sup> LTS clusters (Theorem 1), establish an M mod 4 imaginary-axis stability dichotomy for standard Taylor predictors explaining the Order 5&ndash;6 instability of undamped shear modes (Theorem 2), and derive closed-form one-extra-stage stabilized weights c<sub>5</sub> = 2/125 (N=4, Order 5) and c<sub>6</sub> = 7/4320 (N=5, Order 6). Includes 2D unstructured non-aligned triangular LTS scripts, a native FP64 CUDA C++ 3D unstructured tetrahedral LTS GPU solver (<code>wb_ader3d_gpu</code>), and companion preprints.</p>",
+  "license": "GPL-3.0-only",
+  "access_right": "open",
+  "keywords": [
+    "well-balanced ADER-DG",
+    "discontinuous Galerkin",
+    "local time stepping",
+    "dynamic rupture",
+    "elastodynamics",
+    "SeisSol",
+    "imaginary-axis stability",
+    "computational seismology"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/Haiqing-Fang/wb_ader_dg",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ]
+}

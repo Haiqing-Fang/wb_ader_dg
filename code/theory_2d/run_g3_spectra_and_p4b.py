@@ -353,13 +353,12 @@ def run_part_c_p4b_reproduction():
     dg_fc_lts = TriDG2D(mesh6,     N=5, flux='wb', eps=0.0)
 
     dt0 = dg_fc_lts.dt_min_of(C_test)
-    # Exact 6-level macrostep matrices (dim = 3 * 40 * 21 = 2520 -> or run power/time-domain + smaller 2-row or exact eig on 1-layer!)
-    # Even better: run BOTH 64-macrostep (= 2048 finest steps, matching P4b L40!) time-domain trajectory AND exact macrostep spectral radius via Arnoldi/QR or direct eig!
+    # Run 64-macrostep (= 2048 finest steps) time-domain energy comparison across GTS vs 6-level LTS
     rng = np.random.default_rng(42)
     q_init = 1e-3 * rng.standard_normal((3, mesh6['K'], dg_fc_lts.Np))
     _, D0 = dg_fc_lts.zero_state()
 
-    n_macro = 64  # 64 * 32 = 2048 finest steps, identical to P4b!
+    n_macro = 64  # 64 * 32 = 2048 finest steps
     traj = {'v3_gts_energy': [], 'v3_lts_energy': [], 'fc_lts_energy': []}
 
     q_gts = q_init.copy()

@@ -1,0 +1,315 @@
+{
+  "gate_g1_equilibrium_and_near_critical": {
+    "N3": {
+      "K": 366,
+      "cluster_counts": [
+        174,
+        135,
+        57
+      ],
+      "initial_residual_inf": 1.74946862552261e-15,
+      "max_interior_traction_jump": 0.019837573924568037,
+      "one_step_rel_drift": {
+        "wb_local_ck_gts": {
+          "0.025": 2.2466830539803283e-06,
+          "0.05": 8.986723914822218e-06,
+          "0.1": 3.5946762841724716e-05,
+          "0.2": 0.000143784926285878,
+          "0.38": 0.0005190368869241646
+        },
+        "wb_fc_ader_gts": {
+          "0.025": 4.513971721469348e-17,
+          "0.05": 8.995306066265513e-17,
+          "0.1": 1.8113744053616215e-16,
+          "0.2": 3.457781706811521e-16,
+          "0.38": 6.07945316394097e-16
+        },
+        "wb_fc_ader_lts2": {
+          "0.025": 9.038698942069631e-17,
+          "0.05": 1.7791820838248915e-16,
+          "0.1": 3.438941039368366e-16,
+          "0.2": 6.442618155286199e-16,
+          "0.38": 1.0889015671870844e-15
+        },
+        "wb_fc_ader_lts4": {
+          "0.025": 1.8051807213793244e-16,
+          "0.05": 3.3993311322240945e-16,
+          "0.1": 6.456711567940528e-16,
+          "0.2": 1.1499037912235052e-15,
+          "0.38": 1.7323326131276598e-15
+        },
+        "upwind_local_ck_lts4": {
+          "0.025": 0.0020689191926686573,
+          "0.05": 0.003984184068839056,
+          "0.1": 0.0073862051296561156,
+          "0.2": 0.012689213789729493,
+          "0.38": 0.018392203797518963
+        }
+      },
+      "wb_local_ck_doubling_ratios": [
+        3.999996305175721,
+        3.9999852206916096
+      ],
+      "near_critical_delta_1e-4_40steps": {
+        "wb_local_ck_GTS_C0.05": {
+          "max_spurious_slip_40steps": 6.098335679599799e-06,
+          "rel_body_drift_40steps": 0.000374072715470328
+        },
+        "upwind_local_ck_LTS4_C0.35": {
+          "max_spurious_slip_40steps": 0.01804468726526776,
+          "rel_body_drift_40steps": 0.058393536818014034
+        },
+        "wb_fc_ader_GTS_C0.38": {
+          "max_spurious_slip_40steps": 0.0,
+          "rel_body_drift_40steps": 3.6706070730631e-15
+        },
+        "wb_fc_ader_LTS2_C0.38": {
+          "max_spurious_slip_40steps": 0.0,
+          "rel_body_drift_40steps": 4.6181294585704445e-15
+        },
+        "wb_fc_ader_LTS4_C0.38": {
+          "max_spurious_slip_40steps": 0.0,
+          "rel_body_drift_40steps": 3.3420673713338746e-15
+        }
+      }
+    },
+    "N5": {
+      "K": 366,
+      "cluster_counts": [
+        174,
+        135,
+        57
+      ],
+      "initial_residual_inf": 2.6493564286855786e-15,
+      "max_interior_traction_jump": 0.019085253725779433,
+      "one_step_rel_drift": {
+        "wb_local_ck_gts": {
+          "0.025": 1.5560860150246258e-06,
+          "0.05": 6.224457546136953e-06,
+          "0.1": 2.4899645955805054e-05,
+          "0.2": 9.962763582132978e-05,
+          "0.38": 0.00036002072439954936
+        },
+        "wb_fc_ader_gts": {
+          "0.025": 4.278500303732757e-17,
+          "0.05": 8.44235855192063e-17,
+          "0.1": 1.6434967501319028e-16,
+          "0.2": 3.1117969230721375e-16,
+          "0.38": 5.364072383546228e-16
+        },
+        "wb_fc_ader_lts2": {
+          "0.025": 8.44235855192063e-17,
+          "0.05": 1.6446725660862091e-16,
+          "0.1": 3.1117969230721375e-16,
+          "0.2": 5.675075703460296e-16,
+          "0.38": 9.79101945151018e-16
+        },
+        "wb_fc_ader_lts4": {
+          "0.025": 1.6448930315776417e-16,
+          "0.05": 3.1137076239978856e-16,
+          "0.1": 5.635097961013875e-16,
+          "0.2": 1.0116720470853078e-15,
+          "0.38": 1.4715336668145779e-15
+        },
+        "upwind_local_ck_lts4": {
+          "0.025": 0.0007592391771254638,
+          "0.05": 0.001441681258205977,
+          "0.1": 0.0026010368884627536,
+          "0.2": 0.004258048348188301,
+          "0.38": 0.005888050898467213
+        }
+      },
+      "wb_local_ck_doubling_ratios": [
+        4.000072930440448,
+        4.000291715582247
+      ],
+      "near_critical_delta_1e-4_40steps": {
+        "wb_local_ck_GTS_C0.05": {
+          "max_spurious_slip_40steps": 1.2306880837997096e-05,
+          "rel_body_drift_40steps": 0.00025740415644369906
+        },
+        "upwind_local_ck_LTS4_C0.35": {
+          "max_spurious_slip_40steps": 0.00158812372345158,
+          "rel_body_drift_40steps": 0.010652491330036784
+        },
+        "wb_fc_ader_GTS_C0.38": {
+          "max_spurious_slip_40steps": 0.0,
+          "rel_body_drift_40steps": 3.2207950620363497e-15
+        },
+        "wb_fc_ader_LTS2_C0.38": {
+          "max_spurious_slip_40steps": 0.0,
+          "rel_body_drift_40steps": 3.4616021694783197e-15
+        },
+        "wb_fc_ader_LTS4_C0.38": {
+          "max_spurious_slip_40steps": 0.0,
+          "rel_body_drift_40steps": 2.8727535395616274e-15
+        }
+      }
+    }
+  },
+  "gate_g4_dynamic_rupture_lts": {
+    "mesh_info": {
+      "K": 2208,
+      "cluster_counts_1_2_4": [
+        1028,
+        678,
+        502
+      ],
+      "fault_cell_interior_ny_min": 0.3056033382062621
+    },
+    "runs": {
+      "N3_wb_rk4_gts_ref": {
+        "status": "STABLE",
+        "CFL": 0.38,
+        "max_level": 0,
+        "n_macro": 2928,
+        "dt0": 0.0273224043715847,
+        "max_D_final": 4.527316246413674,
+        "post_arrest_max_dD_45_80": 0.04452521542837751,
+        "post_arrest_max_dD_55_80": 0.0,
+        "final_max_slip_rate_V": 0.0,
+        "nuc_jump_d2D_osc": 0.08691710091611649,
+        "wall_s": 26.44363945350051
+      },
+      "N3_wb_local_ck_lts4_C0.38": {
+        "status": "BLOWUP",
+        "blowup_time": 24.69945355191257,
+        "wall_s": 9.559564467519522
+      },
+      "N3_wb_lagged_eps0_lts4_C0.38": {
+        "status": "STABLE",
+        "CFL": 0.38,
+        "max_level": 2,
+        "n_macro": 732,
+        "dt0": 0.0273224043715847,
+        "max_D_final": 4.527148811294539,
+        "post_arrest_max_dD_45_80": 0.044698543758294074,
+        "post_arrest_max_dD_55_80": 0.0,
+        "final_max_slip_rate_V": 0.0,
+        "nuc_jump_d2D_osc": 0.08688981557680853,
+        "wall_s": 36.3443449633196
+      },
+      "N3_upwind_local_ck_lts4_C0.38": {
+        "status": "STABLE",
+        "CFL": 0.38,
+        "max_level": 2,
+        "n_macro": 732,
+        "dt0": 0.0273224043715847,
+        "max_D_final": 4.528063701192458,
+        "post_arrest_max_dD_45_80": 0.04456466331786535,
+        "post_arrest_max_dD_55_80": 0.0,
+        "final_max_slip_rate_V": 0.0,
+        "nuc_jump_d2D_osc": 0.08668688010628633,
+        "wall_s": 30.121214028447866,
+        "rms_D_vs_rk4": 0.0009942261062371221
+      },
+      "N3_wb_fc_ader_eps0_lts4_C0.38": {
+        "status": "STABLE",
+        "CFL": 0.38,
+        "max_level": 2,
+        "n_macro": 732,
+        "dt0": 0.0273224043715847,
+        "max_D_final": 4.527144802508007,
+        "post_arrest_max_dD_45_80": 0.044638766399706764,
+        "post_arrest_max_dD_55_80": 0.0,
+        "final_max_slip_rate_V": 0.0,
+        "nuc_jump_d2D_osc": 0.08690692374317344,
+        "wall_s": 48.91352300066501,
+        "rms_D_vs_rk4": 0.00025886011045518495
+      },
+      "N5_wb_rk4_gts_ref": {
+        "status": "STABLE",
+        "CFL": 0.38,
+        "max_level": 0,
+        "n_macro": 4601,
+        "dt0": 0.017387524451206258,
+        "max_D_final": 4.516211687125667,
+        "post_arrest_max_dD_45_80": 0.04889365446923555,
+        "post_arrest_max_dD_55_80": 0.0,
+        "final_max_slip_rate_V": 0.0,
+        "nuc_jump_d2D_osc": 0.0641655325692696,
+        "wall_s": 69.00879552680999
+      },
+      "N5_wb_local_ck_lts4_C0.38": {
+        "status": "BLOWUP",
+        "blowup_time": 6.3249348392702,
+        "wall_s": 8.172689625062048
+      },
+      "N5_wb_lagged_eps0_lts4_C0.38": {
+        "status": "STABLE",
+        "CFL": 0.38,
+        "max_level": 2,
+        "n_macro": 1151,
+        "dt0": 0.01737619461337967,
+        "max_D_final": 4.51613953508933,
+        "post_arrest_max_dD_45_80": 0.0488047207027309,
+        "post_arrest_max_dD_55_80": 0.0,
+        "final_max_slip_rate_V": 0.0,
+        "nuc_jump_d2D_osc": 0.06413331964469071,
+        "wall_s": 114.78964363224804
+      },
+      "N5_upwind_local_ck_lts4_C0.38": {
+        "status": "STABLE",
+        "CFL": 0.38,
+        "max_level": 2,
+        "n_macro": 1151,
+        "dt0": 0.01737619461337967,
+        "max_D_final": 4.516538175926654,
+        "post_arrest_max_dD_45_80": 0.04816299460778506,
+        "post_arrest_max_dD_55_80": 0.0,
+        "final_max_slip_rate_V": 0.0,
+        "nuc_jump_d2D_osc": 0.06435942643162607,
+        "wall_s": 99.65969048533589,
+        "rms_D_vs_rk4": 0.00033400945831062927
+      },
+      "N5_wb_fc_ader_eps0_lts4_C0.38": {
+        "status": "STABLE",
+        "CFL": 0.38,
+        "max_level": 2,
+        "n_macro": 1151,
+        "dt0": 0.01737619461337967,
+        "max_D_final": 4.516144578666298,
+        "post_arrest_max_dD_45_80": 0.04879950447111492,
+        "post_arrest_max_dD_55_80": 0.0,
+        "final_max_slip_rate_V": 0.0,
+        "nuc_jump_d2D_osc": 0.0641382708688556,
+        "wall_s": 200.67737430986017,
+        "rms_D_vs_rk4": 0.0001216485264684743
+      }
+    },
+    "post_arrest_near_critical_continuation": {
+      "N3": {
+        "settled_wb_residual": 2.638550037879328e-08,
+        "arrested_max_D": 3.1721579985491273,
+        "wb_local_ck_GTS_C0.05": {
+          "barrier_spurious_slip_4s": 2.0284333207186517e-05,
+          "n_macro": 869
+        },
+        "upwind_local_ck_LTS4_C0.38": {
+          "barrier_spurious_slip_4s": 0.0288544896326467,
+          "n_macro": 29
+        },
+        "wb_fc_ader_LTS4_C0.38": {
+          "barrier_spurious_slip_4s": 0.0,
+          "n_macro": 29
+        }
+      },
+      "N5": {
+        "settled_wb_residual": 1.3279516649754638e-08,
+        "arrested_max_D": 3.1696773323237593,
+        "wb_local_ck_GTS_C0.05": {
+          "barrier_spurious_slip_4s": 5.3639199382159084e-05,
+          "n_macro": 1365
+        },
+        "upwind_local_ck_LTS4_C0.38": {
+          "barrier_spurious_slip_4s": 0.026399570940072264,
+          "n_macro": 45
+        },
+        "wb_fc_ader_LTS4_C0.38": {
+          "barrier_spurious_slip_4s": 0.0,
+          "n_macro": 45
+        }
+      }
+    }
+  }
+}

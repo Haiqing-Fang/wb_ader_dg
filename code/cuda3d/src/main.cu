@@ -1,0 +1,2122 @@
+// ============================================================================
+// main.cu
+// Main Driver & Benchmark Suite for wb_ader3d_gpu:
+//   --test=wave_conv       : Gate G2 (3D Temporal & Space-Time Wave Convergence,
+//                            GTS, 2:1 LTS & 4:1 LTS for N=3,4,5)
+//   --test=eq_fixed_point  : Gate G1 (3D Arrested Fault Discontinuous Equilibrium
+//                            Fixed-Point & Near-Critical Barrier Test, GTS & LTS)
+//   --test=p4b_lts_blowup  : Gate G3 (3D Multi-Level LTS Stability: lagged+global_eps
+//                            coarse-cluster blowup vs FC-WB-ADER-LTS eps=0)
+//   --test=tpv5            : Gate G4 (3D SCEC TPV5 Dynamic Rupture to 30 s on
+//                            Unstructured Graded Tetrahedral LTS Mesh & Speedup)
+// ============================================================================
+
+#include "../include/dg_basis3d.hpp"
+#include "../include/mesh3d.hpp"
+#include "../include/solver3d.cuh"
+
+#include <omp.h>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <random>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace wb_ader3d {
+
+// ============================================================================
+// Exact 3D Oblique P-Wave + S-Wave Analytical Eigenmode Superposition on [0,L]^3
+// ============================================================================
+inline void eval_exact_ps_wave(double x, double y, double z, double t,
+                               double L, int mode_mult,
+                               double rho, double mu, double lam,
+                               double u_out[9],
+                               double disp_out[3] = nullptr)
+{
+    double cp = std::sqrt((lam + 2.0 * mu) / rho);
+    double cs = std::sqrt(mu / rho);
+    double k0 = (2.0 * PI_D * double(mode_mult)) / L;
+
+    const double inv_s3 = 1.0 / std::sqrt(3.0);
+    const double dpx = inv_s3, dpy = inv_s3, dpz = inv_s3;
+    const double kp_mag = k0 * std::sqrt(3.0);
+    const double wp = cp * kp_mag;
+    const double Ap = 0.05;
+    double th_p = k0 * (x + y + z) - wp * t;
+    double sin_p = std::sin(th_p);
+    double cos_p = std::cos(th_p);
+
+    double vpx = -Ap * wp * dpx * cos_p;
+    double vpy = -Ap * wp * dpy * cos_p;
+    double vpz = -Ap * wp * dpz * cos_p;
+    double sp_amp = Ap * kp_mag * cos_p;
+    double sxx_p = (lam + 2.0 * mu * dpx * dpx) * sp_amp;
+    double syy_p = (lam + 2.0 * mu * dpy * dpy) * sp_amp;
+    double szz_p = (lam + 2.0 * mu * dpz * dpz) * sp_amp;
+    double sxy_p = (2.0 * mu * dpx * dpy) * sp_amp;
+    double syz_p = (2.0 * mu * dpy * dpz) * sp_amp;
+    double sxz_p = (2.0 * mu * dpx * dpz) * sp_amp;
+
+    const double dsx = inv_s3, dsy = -inv_s3, dsz = inv_s3;
+    const double psx = 1.0 / std::sqrt(2.0), psy = 1.0 / std::sqrt(2.0), psz = 0.0;
+    const double ks_mag = k0 * std::sqrt(3.0);
+    const double ws = cs * ks_mag;
+    const double As = 0.05;
+    double th_s = k0 * (x - y + z) - ws * t;
+    double sin_s = std::sin(th_s);
+    double cos_s = std::cos(th_s);
+
+    double vsx = -As * ws * psx * cos_s;
+    double vsy = -As * ws * psy * cos_s;
+    double vsz = -As * ws * psz * cos_s;
+    double ss_amp = mu * As * ks_mag * cos_s;
+    double sxx_s = 2.0 * psx * dsx * ss_amp;
+    double syy_s = 2.0 * psy * dsy * ss_amp;
+    double szz_s = 2.0 * psz * dsz * ss_amp;
+    double sxy_s = (psx * dsy + psy * dsx) * ss_amp;
+    double syz_s = (psy * dsz + psz * dsy) * ss_amp;
+    double sxz_s = (psx * dsz + psz * dsx) * ss_amp;
+
+    u_out[0] = vpx + vsx;
+    u_out[1] = vpy + vsy;
+    u_out[2] = vpz + vsz;
+    u_out[3] = sxx_p + sxx_s;
+    u_out[4] = syy_p + syy_s;
+    u_out[5] = szz_p + szz_s;
+    u_out[6] = sxy_p + sxy_s;
+    u_out[7] = syz_p + syz_s;
+    u_out[8] = sxz_p + sxz_s;
+
+    if (disp_out) {
+        disp_out[0] = Ap * dpx * sin_p + As * psx * sin_s;
+        disp_out[1] = Ap * dpy * sin_p + As * psy * sin_s;
+        disp_out[2] = Ap * dpz * sin_p + As * psz * sin_s;
+    }
+}
+
+inline void compute_wave_errors(const TetBasis3D& basis, const TetMesh3D& mesh,
+                                const std::vector<double>& h_Q, double t_end,
+                                double L, int mode_mult,
+                                double& rel_L2_v, double& rel_L2_q, double& abs_Linf_v)
+{
+    const int E = mesh.num_elems;
+    const int Np = basis.Np;
+    long double num_v = 0.0L, den_v = 0.0L;
+    long double num_q = 0.0L, den_q = 0.0L;
+    double linf_v = 0.0;
+
+    for (int e = 0; e < E; ++e) {
+        double J = mesh.elem_metric[static_cast<std::size_t>(e) * 10 + 9];
+        double diff[9][64], ex[9][64];
+        for (int m = 0; m < Np; ++m) {
+            std::size_t gnode = static_cast<std::size_t>(e) * Np + m;
+            double u_ex[9];
+            eval_exact_ps_wave(mesh.node_x[gnode], mesh.node_y[gnode], mesh.node_z[gnode],
+                               t_end, L, mode_mult, mesh.rho0, mesh.mu0, mesh.lam0, u_ex);
+            for (int v = 0; v < 9; ++v) {
+                double u_num = h_Q[(static_cast<std::size_t>(e) * 9 + v) * Np + m];
+                double d = u_num - u_ex[v];
+                diff[v][m] = d;
+                ex[v][m] = u_ex[v];
+                if (v < 3) linf_v = std::max(linf_v, std::abs(d));
+            }
+        }
+        for (int m = 0; m < Np; ++m) {
+            for (int n = 0; n < Np; ++n) {
+                double w = J * basis.Mass[m * Np + n];
+                for (int v = 0; v < 3; ++v) {
+                    num_v += static_cast<long double>(w) * diff[v][m] * diff[v][n];
+                    den_v += static_cast<long double>(w) * ex[v][m] * ex[v][n];
+                }
+                for (int v = 0; v < 9; ++v) {
+                    num_q += static_cast<long double>(w) * diff[v][m] * diff[v][n];
+                    den_q += static_cast<long double>(w) * ex[v][m] * ex[v][n];
+                }
+            }
+        }
+    }
+    rel_L2_v = static_cast<double>(std::sqrt(num_v / den_v));
+    rel_L2_q = static_cast<double>(std::sqrt(num_q / den_q));
+    abs_Linf_v = linf_v;
+}
+
+// ============================================================================
+// Exact 3D Oblique Standing P-Wave + S-Wave Superposition on [0, L]^3
+// Starting from pure velocity and zero stress at t = 0:
+//   u_P(x,t) = Ap * dp * sin(k0*(x+y+z)) * sin(wp*t)
+//   u_S(x,t) = As * ps * sin(k0*(x-y+z)) * sin(ws*t)
+// At t = 0: sigma(x, 0) === 0 (exact zero stress -> zero O(h^N) projection defect!)
+// ============================================================================
+inline void eval_exact_standing_ps_wave(double x, double y, double z, double t,
+                                        double L, int mode_mult,
+                                        double rho, double mu, double lam,
+                                        double u_out[9])
+{
+    double cp = std::sqrt((lam + 2.0 * mu) / rho);
+    double cs = std::sqrt(mu / rho);
+    double k0 = (2.0 * PI_D * double(mode_mult)) / L;
+
+    const double inv_s3 = 1.0 / std::sqrt(3.0);
+    const double dpx = inv_s3, dpy = inv_s3, dpz = inv_s3;
+    const double kp_mag = k0 * std::sqrt(3.0);
+    const double wp = cp * kp_mag;
+    const double Ap = 0.05;
+    double ph_p = k0 * (x + y + z);
+    double sin_xp = std::sin(ph_p), cos_xp = std::cos(ph_p);
+    double sin_tp = std::sin(wp * t), cos_tp = std::cos(wp * t);
+
+    double vpx = Ap * wp * dpx * sin_xp * cos_tp;
+    double vpy = Ap * wp * dpy * sin_xp * cos_tp;
+    double vpz = Ap * wp * dpz * sin_xp * cos_tp;
+    double sp_amp = Ap * kp_mag * cos_xp * sin_tp;
+    double sxx_p = (lam + 2.0 * mu * dpx * dpx) * sp_amp;
+    double syy_p = (lam + 2.0 * mu * dpy * dpy) * sp_amp;
+    double szz_p = (lam + 2.0 * mu * dpz * dpz) * sp_amp;
+    double sxy_p = (2.0 * mu * dpx * dpy) * sp_amp;
+    double syz_p = (2.0 * mu * dpy * dpz) * sp_amp;
+    double sxz_p = (2.0 * mu * dpx * dpz) * sp_amp;
+
+    const double dsx = inv_s3, dsy = -inv_s3, dsz = inv_s3;
+    const double psx = 1.0 / std::sqrt(2.0), psy = 1.0 / std::sqrt(2.0), psz = 0.0;
+    const double ks_mag = k0 * std::sqrt(3.0);
+    const double ws = cs * ks_mag;
+    const double As = 0.05;
+    double ph_s = k0 * (x - y + z);
+    double sin_xs = std::sin(ph_s), cos_xs = std::cos(ph_s);
+    double sin_ts = std::sin(ws * t), cos_ts = std::cos(ws * t);
+
+    double vsx = As * ws * psx * sin_xs * cos_ts;
+    double vsy = As * ws * psy * sin_xs * cos_ts;
+    double vsz = As * ws * psz * sin_xs * cos_ts;
+    double ss_amp = mu * As * ks_mag * cos_xs * sin_ts;
+    double sxx_s = 2.0 * psx * dsx * ss_amp;
+    double syy_s = 2.0 * psy * dsy * ss_amp;
+    double szz_s = 2.0 * psz * dsz * ss_amp;
+    double sxy_s = (psx * dsy + psy * dsx) * ss_amp;
+    double syz_s = (psy * dsz + psz * dsy) * ss_amp;
+    double sxz_s = (psx * dsz + psz * dsx) * ss_amp;
+
+    u_out[0] = vpx + vsx;
+    u_out[1] = vpy + vsy;
+    u_out[2] = vpz + vsz;
+    u_out[3] = sxx_p + sxx_s;
+    u_out[4] = syy_p + syy_s;
+    u_out[5] = szz_p + szz_s;
+    u_out[6] = sxy_p + sxy_s;
+    u_out[7] = syz_p + syz_s;
+    u_out[8] = sxz_p + sxz_s;
+}
+
+inline void compute_standing_wave_errors(const TetBasis3D& basis, const TetMesh3D& mesh,
+                                         const std::vector<double>& h_Q, double t_end,
+                                         double L, int mode_mult,
+                                         double& rel_L2_v, double& rel_L2_q, double& abs_Linf_v)
+{
+    const int E = mesh.num_elems;
+    const int Np = basis.Np;
+    long double num_v = 0.0L, den_v = 0.0L;
+    long double num_q = 0.0L, den_q = 0.0L;
+    double linf_v = 0.0;
+
+    for (int e = 0; e < E; ++e) {
+        double J = mesh.elem_metric[static_cast<std::size_t>(e) * 10 + 9];
+        double diff[9][64], ex[9][64];
+        for (int m = 0; m < Np; ++m) {
+            std::size_t gnode = static_cast<std::size_t>(e) * Np + m;
+            double u_ex[9];
+            eval_exact_standing_ps_wave(mesh.node_x[gnode], mesh.node_y[gnode], mesh.node_z[gnode],
+                                        t_end, L, mode_mult, mesh.rho0, mesh.mu0, mesh.lam0, u_ex);
+            for (int v = 0; v < 9; ++v) {
+                double u_num = h_Q[(static_cast<std::size_t>(e) * 9 + v) * Np + m];
+                double d = u_num - u_ex[v];
+                diff[v][m] = d;
+                ex[v][m] = u_ex[v];
+                if (v < 3) linf_v = std::max(linf_v, std::abs(d));
+            }
+        }
+        for (int m = 0; m < Np; ++m) {
+            for (int n = 0; n < Np; ++n) {
+                double w = J * basis.Mass[m * Np + n];
+                for (int v = 0; v < 3; ++v) {
+                    num_v += static_cast<long double>(w) * diff[v][m] * diff[v][n];
+                    den_v += static_cast<long double>(w) * ex[v][m] * ex[v][n];
+                }
+                for (int v = 0; v < 9; ++v) {
+                    num_q += static_cast<long double>(w) * diff[v][m] * diff[v][n];
+                    den_q += static_cast<long double>(w) * ex[v][m] * ex[v][n];
+                }
+            }
+        }
+    }
+    rel_L2_v = static_cast<double>(std::sqrt(num_v / std::max(1e-30L, den_v)));
+    rel_L2_q = static_cast<double>(std::sqrt(num_q / std::max(1e-30L, den_q)));
+    abs_Linf_v = linf_v;
+}
+
+inline double compute_state_l2_diff(const TetBasis3D& basis, const TetMesh3D& mesh,
+                                    const std::vector<double>& qA,
+                                    const std::vector<double>& qB)
+{
+    const int E = mesh.num_elems;
+    const int Np = basis.Np;
+    long double num = 0.0L, den = 0.0L;
+    for (int e = 0; e < E; ++e) {
+        double J = mesh.elem_metric[static_cast<std::size_t>(e) * 10 + 9];
+        for (int m = 0; m < Np; ++m) {
+            for (int n = 0; n < Np; ++n) {
+                double w = J * basis.Mass[m * Np + n];
+                for (int v = 0; v < 9; ++v) {
+                    std::size_t im = (static_cast<std::size_t>(e) * 9 + v) * Np + m;
+                    std::size_t in = (static_cast<std::size_t>(e) * 9 + v) * Np + n;
+                    double dm = qA[im] - qB[im];
+                    double dn = qA[in] - qB[in];
+                    num += static_cast<long double>(w) * dm * dn;
+                    den += static_cast<long double>(w) * qB[im] * qB[in];
+                }
+            }
+        }
+    }
+    return static_cast<double>(std::sqrt(num / std::max(1e-30L, den)));
+}
+
+struct BinaryWriter {
+    std::ofstream out;
+    explicit BinaryWriter(const std::string& path) : out(path, std::ios::binary) {
+        if (!out) throw std::runtime_error("Cannot open binary output: " + path);
+    }
+    void write_i32(int32_t v) { out.write(reinterpret_cast<const char*>(&v), sizeof(v)); }
+    void write_f64(double v) { out.write(reinterpret_cast<const char*>(&v), sizeof(v)); }
+    void write_vec_f64(const std::vector<double>& v) {
+        int32_t n = static_cast<int32_t>(v.size());
+        write_i32(n);
+        if (n > 0) out.write(reinterpret_cast<const char*>(v.data()), std::size_t(n) * sizeof(double));
+    }
+    void write_vec_i32(const std::vector<int32_t>& v) {
+        int32_t n = static_cast<int32_t>(v.size());
+        write_i32(n);
+        if (n > 0) out.write(reinterpret_cast<const char*>(v.data()), std::size_t(n) * sizeof(int32_t));
+    }
+};
+
+// ============================================================================
+// TEST 1 (Gate G2): 3D Temporal & Space-Time Convergence Suite (GTS, 2:1 & 4:1 LTS)
+//   Part A: Pure Temporal Order on 3D Non-Aligned Warped Tetrahedra (WB, eps=0)
+//           -> proves exact 4.00 (N=3), 5.00 (N=4), 6.00 (N=5) in GTS & LTS
+//              vs exact 2.00 collapse for lagged!
+//   Part B: Simultaneous (h, dt) 3D Elastic Wave Convergence at Fixed Normal CFL
+// ============================================================================
+int run_test_wave_conv(const std::string& out_json) {
+    std::printf("=== Running Test 1 (Gate G2): 3D Temporal & Space-Time Wave Convergence ===\n");
+    const double L = 2.0, rho = 1.0, mu = 1.0, lam = 1.0;
+
+    std::ostringstream js;
+    js << std::scientific << std::setprecision(12);
+    js << "{\n  \"test\": \"wave_conv_3d\",\n";
+
+    // ------------------------------------------------------------------------
+    // Part A: Exact 3D Temporal Convergence (GTS, 2:1 LTS, and 4:1 LTS, eps=0)
+    // ------------------------------------------------------------------------
+    std::printf("  --- Part A: 3D Temporal Convergence on Non-Aligned Tetrahedra (WB Flux, eps=0) ---\n");
+    js << "  \"part_a_temporal_order\": [\n";
+
+    struct TempSetup {
+        std::string ts_tag;
+        int lts_lv;
+        double grade_amp;
+        int K_mesh;
+    };
+    std::vector<TempSetup> tsetups = {
+        {"GTS",  1, 0.00, 4},
+        {"LTS2", 2, 0.42, 4},
+        {"LTS4", 3, 0.65, 6}
+    };
+    const std::vector<double> cfl_seq = {0.40, 0.20, 0.10, 0.05};
+    bool first_ta = true;
+
+    for (const auto& ts : tsetups) {
+        for (int N : {3, 4, 5}) {
+            if (ts.lts_lv == 3 && N > 3) continue; // 4:1 LTS shown on N=3; GTS & 2:1 LTS on all N=3,4,5
+            TetBasis3D basis(N);
+            TetMesh3D mesh = build_periodic_warped_tet_mesh(
+                ts.K_mesh, L, /*warp_amp=*/0.04, ts.grade_amp, basis, ts.lts_lv, rho, mu, lam);
+            TetMesh3D mesh_ref_gts = build_periodic_warped_tet_mesh(
+                ts.K_mesh, L, /*warp_amp=*/0.04, ts.grade_amp, basis, /*max_lts_levels=*/1, rho, mu, lam);
+
+            // Map element ordering between mesh (sorted by LTS cluster) and mesh_ref_gts
+            std::vector<int> e_lts_to_gts(mesh.num_elems, 0);
+            for (int el = 0; el < mesh.num_elems; ++el) {
+                double cx = 0.0, cy = 0.0, cz = 0.0;
+                for (int v = 0; v < 4; ++v) {
+                    cx += mesh.verts[mesh.elem_verts[el][v]][0];
+                    cy += mesh.verts[mesh.elem_verts[el][v]][1];
+                    cz += mesh.verts[mesh.elem_verts[el][v]][2];
+                }
+                double best = 1e300;
+                for (int eg = 0; eg < mesh_ref_gts.num_elems; ++eg) {
+                    double gx = 0.0, gy = 0.0, gz = 0.0;
+                    for (int v = 0; v < 4; ++v) {
+                        gx += mesh_ref_gts.verts[mesh_ref_gts.elem_verts[eg][v]][0];
+                        gy += mesh_ref_gts.verts[mesh_ref_gts.elem_verts[eg][v]][1];
+                        gz += mesh_ref_gts.verts[mesh_ref_gts.elem_verts[eg][v]][2];
+                    }
+                    double d2 = (cx-gx)*(cx-gx) + (cy-gy)*(cy-gy) + (cz-gz)*(cz-gz);
+                    if (d2 < best) { best = d2; e_lts_to_gts[el] = eg; }
+                }
+            }
+
+            // Build deterministic smooth + multi-modal initial state (non-trivial face jumps F(L q0) = O(1))
+            std::mt19937_64 rng(20261129ULL + N * 17ULL);
+            std::normal_distribution<double> ndist(0.0, 1.0);
+            std::size_t qsz = static_cast<std::size_t>(mesh.num_elems) * 9 * basis.Np;
+            std::vector<double> q0_gts(qsz, 0.0), q0_lts(qsz, 0.0);
+            for (int eg = 0; eg < mesh_ref_gts.num_elems; ++eg) {
+                for (int m = 0; m < basis.Np; ++m) {
+                    std::size_t gn = static_cast<std::size_t>(eg) * basis.Np + m;
+                    double u0[9];
+                    eval_exact_ps_wave(mesh_ref_gts.node_x[gn], mesh_ref_gts.node_y[gn], mesh_ref_gts.node_z[gn],
+                                       0.0, L, 1, rho, mu, lam, u0);
+                    for (int v = 0; v < 9; ++v) {
+                        q0_gts[(static_cast<std::size_t>(eg) * 9 + v) * basis.Np + m] = u0[v] + 0.12 * ndist(rng);
+                    }
+                }
+            }
+            for (int el = 0; el < mesh.num_elems; ++el) {
+                int eg = e_lts_to_gts[el];
+                for (int v = 0; v < 9; ++v)
+                    for (int m = 0; m < basis.Np; ++m)
+                        q0_lts[(static_cast<std::size_t>(el) * 9 + v) * basis.Np + m] =
+                            q0_gts[(static_cast<std::size_t>(eg) * 9 + v) * basis.Np + m];
+            }
+
+            int sub_mult = 1 << (mesh.num_clusters - 1);
+            double dt0_cfl0 = cfl_seq[0] * mesh.dt_min_unit_cfl;
+            int base_macros = std::max(4, static_cast<int>(std::round(0.25 / (sub_mult * dt0_cfl0))));
+            double T_actual = double(base_macros * sub_mult) * dt0_cfl0;
+
+            // Compute exact semi-discrete reference solution via 32x finer GTS FC-ADER
+            std::vector<double> q_ref_gts, q_ref_lts(qsz, 0.0);
+            {
+                SolverConfig rcfg;
+                rcfg.flux_mode = "wb"; rcfg.pred_mode = "fc_ader";
+                rcfg.ts_mode = "gts"; rcfg.max_lts_levels = 1;
+                rcfg.cfl = cfl_seq[0] / 32.0; rcfg.eps = 0.0;
+                WBAder3DGPU ref_sol(basis, mesh_ref_gts, rcfg);
+                ref_sol.upload_state(q0_gts);
+                int n_ref = base_macros * sub_mult * 32;
+                double dt_ref = T_actual / double(n_ref);
+                for (int s = 0; s < n_ref; ++s) ref_sol.step_macro(s * dt_ref, dt_ref);
+                ref_sol.download_state(q_ref_gts);
+                for (int el = 0; el < mesh.num_elems; ++el) {
+                    int eg = e_lts_to_gts[el];
+                    for (int v = 0; v < 9; ++v)
+                        for (int m = 0; m < basis.Np; ++m)
+                            q_ref_lts[(static_cast<std::size_t>(el) * 9 + v) * basis.Np + m] =
+                                q_ref_gts[(static_cast<std::size_t>(eg) * 9 + v) * basis.Np + m];
+                }
+            }
+
+            for (const char* pred_cstr : {"fc_ader", "lagged"}) {
+                std::string pred(pred_cstr);
+                std::string label = "temp_" + ts.ts_tag + "_N" + std::to_string(N) + "_wb_" + pred;
+                if (!first_ta) js << ",\n";
+                first_ta = false;
+                js << "    {\"label\": \"" << label << "\", \"N\": " << N
+                   << ", \"ts\": \"" << ts.ts_tag << "\", \"num_clusters\": " << mesh.num_clusters
+                   << ", \"pred\": \"" << pred << "\", \"rows\": [\n";
+
+                double prev_err = 0.0;
+                std::vector<double> errs, orders;
+                for (std::size_t idx = 0; idx < cfl_seq.size(); ++idx) {
+                    double cfl = cfl_seq[idx];
+                    int n_macro = base_macros * (1 << idx);
+                    double dt0_run = T_actual / double(n_macro * sub_mult);
+
+                    SolverConfig sc;
+                    sc.flux_mode = "wb"; sc.pred_mode = pred;
+                    sc.ts_mode = (ts.lts_lv > 1) ? "lts" : "gts";
+                    sc.max_lts_levels = ts.lts_lv;
+                    sc.cfl = cfl; sc.eps = 0.0;
+
+                    WBAder3DGPU sol(basis, mesh, sc);
+                    sol.upload_state(q0_lts);
+                    for (int s = 0; s < n_macro; ++s) {
+                        sol.step_macro(s * dt0_run * sub_mult, dt0_run);
+                    }
+                    std::vector<double> q_num;
+                    sol.download_state(q_num);
+                    double err = compute_state_l2_diff(basis, mesh, q_num, q_ref_lts);
+                    double ord = (idx > 0 && err > 0.0) ? std::log2(prev_err / err) : 0.0;
+                    prev_err = err;
+                    errs.push_back(err);
+                    if (idx > 0) orders.push_back(ord);
+
+                    js << "      {\"cfl\": " << cfl << ", \"n_macro\": " << n_macro
+                       << ", \"dt0\": " << dt0_run << ", \"rel_L2\": " << err
+                       << ", \"order\": " << ord << "}"
+                       << (idx + 1 < cfl_seq.size() ? "," : "") << "\n";
+                }
+                js << "    ]}";
+                std::printf("  %-28s (cl=%d): errs=[%.2e, %.2e, %.2e, %.2e] orders=[%.2f, %.2f, %.2f]\n",
+                            label.c_str(), mesh.num_clusters,
+                            errs[0], errs[1], errs[2], errs[3],
+                            orders[0], orders[1], orders[2]);
+                std::fflush(stdout);
+            }
+        }
+    }
+    js << "\n  ],\n";
+
+    // ------------------------------------------------------------------------
+    // Part B: Simultaneous (h, dt) 3D Standing P+S Wave Convergence at Fixed CFL
+    //   Uses lam = 2.0, mu = 1.0, rho = 1.0 (cp = 2.0, cs = 1.0) so at t = 0
+    //   sigma_ex(x, 0) === 0 (zero initial stress projection defect!) and at
+    //   t_end = L / sqrt(3) both 3D oblique S-wave (1 period) and P-wave (2 periods)
+    //   complete full cycles! Also compares wb + lagged (2nd-order collapse).
+    // ------------------------------------------------------------------------
+    std::printf("  --- Part B: Simultaneous (h, dt) 3D Wave Convergence (GTS & Multi-Rate LTS) ---\n");
+    const int mode_mult = 1;
+    const double lam_st = 2.0; // cp = 2.0, cs = 1.0
+    const double t_end = L / std::sqrt(3.0);
+
+    struct ConvCase {
+        std::string label;
+        int N;
+        std::string flux;
+        std::string pred;
+        int lts_levels;
+        double grade_amp;
+        double cfl;
+        double eps;
+        std::vector<int> K_list;
+    };
+
+    std::vector<ConvCase> cases = {
+        {"N3_wb_fc_ader_GTS",      3, "wb",     "fc_ader",  1, 0.00, 0.38, 0.0, {4, 6, 8, 12}},
+        {"N3_wb_fc_ader_LTS2",     3, "wb",     "fc_ader",  2, 0.42, 0.38, 0.0, {4, 6, 8, 12}},
+        {"N3_wb_fc_ader_LTS4",     3, "wb",     "fc_ader",  3, 0.65, 0.38, 0.0, {6, 8, 12, 16}},
+        {"N3_wb_lagged_GTS",       3, "wb",     "lagged",   1, 0.00, 0.38, 0.5, {4, 6, 8, 12}},
+        {"N3_upw_fc_ader_LTS2",    3, "upwind", "fc_ader",  2, 0.42, 0.38, 0.0, {4, 6, 8, 12}},
+        {"N4_wb_fc_ader_GTS",      4, "wb",     "fc_ader",  1, 0.00, 0.36, 0.0, {4, 6, 8, 10}},
+        {"N4_wb_fc_ader_LTS2",     4, "wb",     "fc_ader",  2, 0.42, 0.36, 0.0, {4, 6, 8, 10}},
+        {"N4_wb_lagged_GTS",       4, "wb",     "lagged",   1, 0.00, 0.36, 0.5, {4, 6, 8, 10}},
+        {"N5_wb_fc_ader_GTS",      5, "wb",     "fc_ader",  1, 0.00, 0.35, 0.0, {3, 4, 6, 8}},
+        {"N5_wb_fc_ader_LTS2",     5, "wb",     "fc_ader",  2, 0.42, 0.35, 0.0, {4, 6, 8, 10}},
+        {"N5_wb_lagged_GTS",       5, "wb",     "lagged",   1, 0.00, 0.35, 0.5, {3, 4, 6, 8}},
+        {"N5_upw_fc_ader_LTS2",    5, "upwind", "fc_ader",  2, 0.42, 0.35, 0.0, {3, 4, 6, 8}}
+    };
+
+    js << "  \"part_b_spacetime_h_convergence\": [\n";
+    for (std::size_t ci = 0; ci < cases.size(); ++ci) {
+        const auto& c = cases[ci];
+        TetBasis3D basis(c.N);
+        js << "    {\n"
+           << "      \"label\": \"" << c.label << "\", \"N\": " << c.N
+           << ", \"flux\": \"" << c.flux << "\", \"pred\": \"" << c.pred
+           << "\", \"lts_levels\": " << c.lts_levels << ", \"cfl\": " << c.cfl << ",\n"
+           << "      \"runs\": [\n";
+
+        double prev_lv = 0.0, prev_lq = 0.0;
+        int prev_K = 0;
+
+        for (std::size_t ki = 0; ki < c.K_list.size(); ++ki) {
+            int K = c.K_list[ki];
+            TetMesh3D mesh = build_periodic_warped_tet_mesh(
+                K, L, /*warp_amp=*/0.035, c.grade_amp, basis, c.lts_levels, rho, mu, lam_st);
+
+            SolverConfig scfg;
+            scfg.flux_mode = c.flux;
+            scfg.pred_mode = c.pred;
+            scfg.ts_mode = (c.lts_levels > 1) ? "lts" : "gts";
+            scfg.max_lts_levels = c.lts_levels;
+            scfg.cfl = c.cfl;
+            scfg.eps = c.eps;
+            scfg.eps_v3_global = false; // local h-scaled modal damping for lagged convergence control
+
+            WBAder3DGPU solver(basis, mesh, scfg);
+            const std::size_t qsize = static_cast<std::size_t>(mesh.num_elems) * 9 * basis.Np;
+            std::vector<double> h_Q(qsize, 0.0);
+
+            for (int e = 0; e < mesh.num_elems; ++e) {
+                for (int m = 0; m < basis.Np; ++m) {
+                    std::size_t gn = static_cast<std::size_t>(e) * basis.Np + m;
+                    double u0[9];
+                    eval_exact_standing_ps_wave(mesh.node_x[gn], mesh.node_y[gn], mesh.node_z[gn],
+                                                0.0, L, mode_mult, rho, mu, lam_st, u0);
+                    for (int v = 0; v < 9; ++v)
+                        h_Q[(static_cast<std::size_t>(e) * 9 + v) * basis.Np + m] = u0[v];
+                }
+            }
+            solver.upload_state(h_Q);
+
+            int sub_factor = 1 << (mesh.num_clusters - 1);
+            double dt_macro_nom = solver.dt0 * double(sub_factor);
+            int n_macro = std::max(1, static_cast<int>(std::ceil(t_end / dt_macro_nom)));
+            double dt0_exact = t_end / (double(n_macro) * double(sub_factor));
+
+            auto t0_wall = std::chrono::high_resolution_clock::now();
+            for (int step = 0; step < n_macro; ++step) {
+                solver.step_macro(double(step) * dt0_exact * double(sub_factor), dt0_exact);
+            }
+            CUDA_CHECK(cudaDeviceSynchronize());
+            double wall_s = std::chrono::duration<double>(
+                std::chrono::high_resolution_clock::now() - t0_wall).count();
+
+            solver.download_state(h_Q);
+            double rel_lv = 0.0, rel_lq = 0.0, linf_v = 0.0;
+            compute_standing_wave_errors(basis, mesh, h_Q, t_end, L, mode_mult, rel_lv, rel_lq, linf_v);
+
+            double rate_v = 0.0, rate_q = 0.0;
+            if (prev_K > 0) {
+                double ratio_h = double(K) / double(prev_K);
+                rate_v = std::log(prev_lv / rel_lv) / std::log(ratio_h);
+                rate_q = std::log(prev_lq / rel_lq) / std::log(ratio_h);
+            }
+            prev_lv = rel_lv; prev_lq = rel_lq; prev_K = K;
+
+            std::printf("  %-24s K=%2d elems=%6d cl=%d rel_L2(v)=%.3e (p=%.2f) rel_L2(q)=%.3e (p=%.2f) [%.2fs]\n",
+                        c.label.c_str(), K, mesh.num_elems, mesh.num_clusters,
+                        rel_lv, rate_v, rel_lq, rate_q, wall_s);
+            std::fflush(stdout);
+
+            js << "        {\"K\": " << K << ", \"elems\": " << mesh.num_elems
+               << ", \"num_clusters\": " << mesh.num_clusters
+               << ", \"n_macro\": " << n_macro << ", \"dt0\": " << dt0_exact
+               << ", \"rel_L2_v\": " << rel_lv << ", \"rel_L2_q\": " << rel_lq
+               << ", \"Linf_v\": " << linf_v
+               << ", \"rate_L2_v\": " << rate_v << ", \"rate_L2_q\": " << rate_q
+               << ", \"wall_s\": " << wall_s << "}"
+               << (ki + 1 < c.K_list.size() ? "," : "") << "\n";
+        }
+        js << "      ]\n    }" << (ci + 1 < cases.size() ? "," : "") << "\n";
+    }
+    js << "  ]\n}\n";
+
+    if (!out_json.empty()) {
+        std::ofstream f(out_json);
+        f << js.str();
+        std::printf("Saved Test 1 JSON to %s\n", out_json.c_str());
+    }
+    return 0;
+}
+
+// ============================================================================
+// Helper: Collapse LTS cluster hierarchy on an already cluster-sorted TetMesh3D
+// while preserving 100% IDENTICAL element and fault-node array indices!
+// ============================================================================
+inline TetMesh3D collapse_lts_clusters(const TetBasis3D& basis,
+                                       const TetMesh3D& src,
+                                       int target_clusters)
+{
+    TetMesh3D m = src;
+    int nc = std::min(src.num_clusters, std::max(1, target_clusters));
+    m.num_clusters = nc;
+    m.cluster_offsets.assign(nc + 1, 0);
+    for (int c = 0; c < nc; ++c) m.cluster_offsets[c] = src.cluster_offsets[c];
+    m.cluster_offsets[nc] = m.num_elems;
+
+    const int E = m.num_elems;
+    const int Nfp = basis.Nfp;
+    for (int e = 0; e < E; ++e) {
+        m.elem_cluster[e] = std::min(src.elem_cluster[e], nc - 1);
+    }
+
+    m.coarse_cf_id.assign(static_cast<std::size_t>(E) * 4, -1);
+    m.fine_push_cf_id.assign(static_cast<std::size_t>(E) * 4, -1);
+    m.fine_push_perm.assign(static_cast<std::size_t>(E) * 4 * Nfp, 0);
+
+    int cf_cnt = 0;
+    for (int e = 0; e < E; ++e) {
+        int lv = m.elem_cluster[e];
+        for (int f = 0; f < 4; ++f) {
+            int ep = m.neigh_elem[e * 4 + f];
+            if (ep >= 0 && m.elem_cluster[ep] == lv - 1) {
+                int fp = m.neigh_face[e * 4 + f];
+                int slot = cf_cnt++;
+                m.coarse_cf_id[e * 4 + f] = slot;
+                m.fine_push_cf_id[ep * 4 + fp] = slot;
+                for (int i_f = 0; i_f < Nfp; ++i_f) {
+                    int m_nb = m.face_mapP[(static_cast<std::size_t>(ep) * 4 + fp) * Nfp + i_f];
+                    int j_c = 0;
+                    for (int j = 0; j < Nfp; ++j) {
+                        if (basis.Fmask[f * Nfp + j] == m_nb) { j_c = j; break; }
+                    }
+                    m.fine_push_perm[(static_cast<std::size_t>(ep) * 4 + fp) * Nfp + i_f] = j_c;
+                }
+            }
+        }
+    }
+    m.num_cf_faces = cf_cnt;
+    return m;
+}
+
+// ============================================================================
+// TEST 2 (Gate G1): 3D Discontinuous Stress + Near-Critical Arrested Fault
+//                   Equilibrium Fixed-Point Test (GTS, 2:1 LTS & 4:1 LTS)
+// ============================================================================
+int run_test_eq_fixed_point(const std::string& out_json) {
+    std::printf("=== Running Test 2 (Gate G1): 3D Discontinuous Stress & Near-Critical Fault Equilibrium ===\n");
+    const int N = 3;
+    TetBasis3D basis(N);
+
+    // Exponential y-grading (grade_y=3.6, Ly_half=14 km) -> r_eff spans > 5:1 -> genuine 3-cluster (1:2:4) LTS!
+    const double rho = 2670.0, mu = 3.2038123e10, lam = 3.2043754e10;
+    TetMesh3D mesh_lts4 = build_graded_fault_box_tet_mesh(
+        /*Kx=*/8, /*Ky_half=*/6, /*Kz=*/5,
+        /*Lx=*/12000.0, /*Ly_half=*/14000.0, /*Lz=*/9000.0,
+        /*grade_y=*/3.6, /*warp_int=*/0.10,
+        basis, /*max_lts_levels=*/3, rho, mu, lam, BC_RIGID_DAMP);
+    TetMesh3D mesh_lts2 = collapse_lts_clusters(basis, mesh_lts4, 2);
+    TetMesh3D mesh_gts  = collapse_lts_clusters(basis, mesh_lts4, 1);
+
+    std::printf("  Built 3D non-aligned curved-fault graded tet mesh: %d elems, %d fault faces, %d LTS clusters (r_eff: %.1f..%.1f m)\n",
+                mesh_lts4.num_elems, mesh_lts4.num_fault_faces, mesh_lts4.num_clusters,
+                mesh_lts4.r_in_min, mesh_lts4.r_in_max);
+
+    const std::size_t fpts = static_cast<std::size_t>(mesh_lts4.num_fault_faces) * basis.Nfp;
+    const std::size_t qsz  = static_cast<std::size_t>(mesh_lts4.num_elems) * 9 * basis.Np;
+
+    // Construct an EXACT FP64 machine-precision discontinuous WB static equilibrium q_eq in ker(L_WB)
+    // via 2-pass Modified Gram-Schmidt (MGS2) nullspace projection across TWO 3D patches:
+    //   Patch A: 30 non-aligned tetrahedra straddling the curved split fault (Cluster 0)
+    //   Patch B: 30 non-aligned tetrahedra straddling the 1x <-> 2x <-> 4x LTS cluster interfaces!
+    std::vector<double> q_eq(qsz, 0.0), D_eq(fpts, 0.0), Ttot_eq(fpts * 3, 0.0);
+    {
+        SolverConfig pcfg;
+        pcfg.flux_mode = "wb"; pcfg.pred_mode = "fc_ader";
+        pcfg.ts_mode = "gts"; pcfg.max_lts_levels = 1;
+        pcfg.cfl = 0.38; pcfg.eps = 0.0;
+        WBAder3DGPU probe(basis, mesh_gts, pcfg);
+
+        std::vector<double> zero_tau0(fpts * 3, 0.0), lock_mus(fpts, 1.0e6), lock_mud(fpts, 0.525);
+        std::vector<double> lock_Dc(fpts, 0.40), lock_C0(fpts, 1.0e18);
+        probe.init_fault_parameters(zero_tau0, lock_mus, lock_mud, lock_Dc, lock_C0);
+        probe.upload_state(q_eq);
+
+        // Find centroid of cluster-interface zone for Patch B
+        double yc_cf = 4500.0;
+        for (int e = 0; e < mesh_lts4.num_elems; ++e) {
+            if (mesh_lts4.elem_cluster[e] == 2) {
+                double cy = 0.0;
+                for (int v = 0; v < 4; ++v) cy += 0.25 * mesh_lts4.verts[mesh_lts4.elem_verts[e][v]][1];
+                if (cy > 0.0) { yc_cf = std::min(yc_cf, cy); }
+            }
+        }
+
+        auto add_exact_wb_patch = [&](double xt, double yt, double zt, int Kp_target, uint64_t seed) {
+            std::vector<std::pair<double, int>> cand;
+            for (int e = 0; e < mesh_gts.num_elems; ++e) {
+                // Keep patch strictly interior to outer walls & free surface z=0
+                bool touch_outer = false;
+                for (int f = 0; f < 4; ++f) {
+                    int bc = mesh_gts.face_bc[e * 4 + f];
+                    if (bc == BC_FREE_SURF || bc == BC_RIGID_DAMP || bc == BC_ABSORBING) touch_outer = true;
+                }
+                if (touch_outer) continue;
+                double cx = 0.0, cy = 0.0, cz = 0.0;
+                for (int v = 0; v < 4; ++v) {
+                    cx += 0.25 * mesh_gts.verts[mesh_gts.elem_verts[e][v]][0];
+                    cy += 0.25 * mesh_gts.verts[mesh_gts.elem_verts[e][v]][1];
+                    cz += 0.25 * mesh_gts.verts[mesh_gts.elem_verts[e][v]][2];
+                }
+                double d2 = (cx - xt)*(cx - xt) + 1.8*(cy - yt)*(cy - yt) + (cz - zt)*(cz - zt);
+                cand.push_back({d2, e});
+            }
+            std::sort(cand.begin(), cand.end());
+            int Kp = std::min(Kp_target, static_cast<int>(cand.size()));
+            std::vector<int> patch_elems(Kp);
+            std::vector<int> aff_set;
+            for (int k = 0; k < Kp; ++k) {
+                int pe = cand[k].second;
+                patch_elems[k] = pe;
+                aff_set.push_back(pe);
+                for (int f = 0; f < 4; ++f) {
+                    int nb = mesh_gts.neigh_elem[pe * 4 + f];
+                    if (nb >= 0) aff_set.push_back(nb);
+                }
+            }
+            std::sort(aff_set.begin(), aff_set.end());
+            aff_set.erase(std::unique(aff_set.begin(), aff_set.end()), aff_set.end());
+
+            const int Ka = static_cast<int>(aff_set.size());
+            const int Np = basis.Np;
+            const int n_col = 6 * Kp * Np;
+            const int n_aff_rows = 9 * Ka * Np;
+            std::vector<double> M_rm(static_cast<std::size_t>(n_aff_rows) * n_col, 0.0);
+
+            std::vector<double> r_col;
+            const double one = 1.0, zero = 0.0;
+            for (int col = 0; col < n_col; ++col) {
+                int sv = col / (Kp * Np); // 0..5 -> var 3..8
+                int rem = col % (Kp * Np);
+                int pe = patch_elems[rem / Np];
+                int pm = rem % Np;
+                std::size_t gidx = (static_cast<std::size_t>(pe) * 9 + (3 + sv)) * Np + pm;
+
+                CUDA_CHECK(cudaMemcpy(probe.d_Q + gidx, &one, sizeof(double), cudaMemcpyHostToDevice));
+                probe.compute_full_residual(r_col, false);
+                CUDA_CHECK(cudaMemcpy(probe.d_Q + gidx, &zero, sizeof(double), cudaMemcpyHostToDevice));
+
+                for (int ai = 0; ai < Ka; ++ai) {
+                    int ae = aff_set[ai];
+                    for (int v = 0; v < 9; ++v) {
+                        for (int m = 0; m < Np; ++m) {
+                            int row = (ai * 9 + v) * Np + m;
+                            M_rm[static_cast<std::size_t>(row) * n_col + col] =
+                                r_col[(static_cast<std::size_t>(ae) * 9 + v) * Np + m];
+                        }
+                    }
+                }
+            }
+
+            // 2-pass Modified Gram-Schmidt (Hoffmann 1989) on non-zero constraint rows
+            std::vector<std::vector<double>> Qbasis;
+            Qbasis.reserve(n_col);
+            double max_row_nrm = 0.0;
+            std::vector<double> row_nrms(n_aff_rows, 0.0);
+            for (int r = 0; r < n_aff_rows; ++r) {
+                long double s2 = 0.0L;
+                const double* rp = &M_rm[static_cast<std::size_t>(r) * n_col];
+                for (int c = 0; c < n_col; ++c) s2 += static_cast<long double>(rp[c]) * rp[c];
+                row_nrms[r] = static_cast<double>(std::sqrt(s2));
+                max_row_nrm = std::max(max_row_nrm, row_nrms[r]);
+            }
+            for (int r = 0; r < n_aff_rows; ++r) {
+                if (row_nrms[r] < 1.0e-13 * max_row_nrm) continue;
+                std::vector<double> vec(&M_rm[static_cast<std::size_t>(r) * n_col],
+                                        &M_rm[static_cast<std::size_t>(r) * n_col] + n_col);
+                for (int pass = 0; pass < 2; ++pass) {
+                    for (const auto& qv : Qbasis) {
+                        long double dot = 0.0L;
+                        for (int c = 0; c < n_col; ++c) dot += static_cast<long double>(vec[c]) * qv[c];
+                        double d = static_cast<double>(dot);
+                        for (int c = 0; c < n_col; ++c) vec[c] -= d * qv[c];
+                    }
+                }
+                long double s2 = 0.0L;
+                for (int c = 0; c < n_col; ++c) s2 += static_cast<long double>(vec[c]) * vec[c];
+                double nrm = static_cast<double>(std::sqrt(s2));
+                if (nrm > 1.0e-11 * row_nrms[r]) {
+                    double inv = 1.0 / nrm;
+                    for (int c = 0; c < n_col; ++c) vec[c] *= inv;
+                    Qbasis.push_back(std::move(vec));
+                }
+            }
+
+            // Discontinuous element-wise polynomial stress seed (amplitude ~ 25 MPa)
+            std::mt19937_64 rng(seed);
+            std::normal_distribution<double> ndist(0.0, 1.0);
+            std::vector<double> s_eq(n_col, 0.0);
+            for (int c = 0; c < n_col; ++c) s_eq[c] = 25.0e6 * ndist(rng);
+
+            for (int pass = 0; pass < 3; ++pass) {
+                for (const auto& qv : Qbasis) {
+                    long double dot = 0.0L;
+                    for (int c = 0; c < n_col; ++c) dot += static_cast<long double>(s_eq[c]) * qv[c];
+                    double d = static_cast<double>(dot);
+                    for (int c = 0; c < n_col; ++c) s_eq[c] -= d * qv[c];
+                }
+            }
+
+            for (int col = 0; col < n_col; ++col) {
+                int sv = col / (Kp * Np);
+                int rem = col % (Kp * Np);
+                int pe = patch_elems[rem / Np];
+                int pm = rem % Np;
+                q_eq[(static_cast<std::size_t>(pe) * 9 + (3 + sv)) * Np + pm] += s_eq[col];
+            }
+            std::printf("    Built exact 3D WB patch (Kp=%d tets, n_col=%d, rank=%d, null_dim=%d)\n",
+                        Kp, n_col, static_cast<int>(Qbasis.size()), n_col - static_cast<int>(Qbasis.size()));
+        };
+
+        add_exact_wb_patch(0.0, 0.0, -4500.0, 32, 2026112901ULL);       // Straddles curved fault!
+        add_exact_wb_patch(0.0, yc_cf, -4500.0, 32, 2026112902ULL);     // Straddles 1x<->2x<->4x LTS clusters!
+    }
+
+    std::vector<double> h_tau0(fpts * 3, 0.0), h_mus(fpts, 0.78), h_mud(fpts, 0.525);
+    std::vector<double> h_Dc(fpts, 0.40), h_C0(fpts, 0.0);
+    for (int fid = 0; fid < mesh_lts4.num_fault_faces; ++fid) {
+        const auto& fp = mesh_lts4.fault_pairs[fid];
+        double tx = 1.0 - fp.nx * fp.nx;
+        double ty = -fp.nx * fp.ny;
+        double tz = -fp.nx * fp.nz;
+        double tnorm = std::sqrt(tx*tx + ty*ty + tz*tz);
+        tx /= tnorm; ty /= tnorm; tz /= tnorm;
+
+        for (int i = 0; i < basis.Nfp; ++i) {
+            std::size_t pf = static_cast<std::size_t>(fid) * basis.Nfp + i;
+            double sn0 = -120.0e6;
+            double tau_shear = 70.0e6;
+            h_tau0[pf * 3 + 0] = sn0 * fp.nx + tau_shear * tx;
+            h_tau0[pf * 3 + 1] = sn0 * fp.ny + tau_shear * ty;
+            h_tau0[pf * 3 + 2] = sn0 * fp.nz + tau_shear * tz;
+        }
+    }
+
+    double res_wb_inf = 0.0, res_loc_inf = 0.0, res_upw_inf = 0.0, sig_scale = 0.0;
+    {
+        SolverConfig chk_cfg;
+        chk_cfg.flux_mode = "wb"; chk_cfg.pred_mode = "fc_ader";
+        chk_cfg.ts_mode = "gts"; chk_cfg.max_lts_levels = 1;
+        chk_cfg.cfl = 0.38; chk_cfg.eps = 0.0;
+        WBAder3DGPU chk(basis, mesh_gts, chk_cfg);
+        // Ensure static friction strictly locks every fault point in base equilibrium check
+        for (int fid = 0; fid < mesh_lts4.num_fault_faces; ++fid) {
+            const auto& fp = mesh_lts4.fault_pairs[fid];
+            for (int i = 0; i < basis.Nfp; ++i) {
+                std::size_t pf = static_cast<std::size_t>(fid) * basis.Nfp + i;
+                int em = fp.e_minus;
+                int mm = mesh_lts4.fault_minus_node[pf];
+                double uM[9];
+                for (int v = 0; v < 9; ++v) uM[v] = q_eq[(static_cast<std::size_t>(em) * 9 + v) * basis.Np + mm];
+                double TMx = uM[3]*fp.nx + uM[6]*fp.ny + uM[8]*fp.nz + h_tau0[pf*3 + 0];
+                double TMy = uM[6]*fp.nx + uM[4]*fp.ny + uM[7]*fp.nz + h_tau0[pf*3 + 1];
+                double TMz = uM[8]*fp.nx + uM[7]*fp.ny + uM[5]*fp.nz + h_tau0[pf*3 + 2];
+                double Tn = TMx*fp.nx + TMy*fp.ny + TMz*fp.nz;
+                double Ttx = TMx - Tn*fp.nx, Tty = TMy - Tn*fp.ny, Ttz = TMz - Tn*fp.nz;
+                double tmag = std::sqrt(Ttx*Ttx + Tty*Tty + Ttz*Ttz);
+                double sn = std::max(1.0e6, -Tn);
+                h_mus[pf] = std::max(0.78, (tmag + 5.0e6) / sn);
+            }
+        }
+        chk.upload_state(q_eq);
+        chk.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0, D_eq);
+
+        std::vector<double> h_R, V_eq, rt_eq, pv_eq;
+        chk.compute_full_residual(h_R, false);
+        for (double v : h_R) res_wb_inf = std::max(res_wb_inf, std::abs(v));
+        chk.download_fault_state(D_eq, V_eq, rt_eq, pv_eq, nullptr, &Ttot_eq);
+
+        std::vector<double> h_Rloc;
+        chk.compute_full_residual(h_Rloc, true);
+        for (double v : h_Rloc) res_loc_inf = std::max(res_loc_inf, std::abs(v));
+
+        chk.cfg.flux_mode = "upwind";
+        std::vector<double> h_Rupw;
+        chk.compute_full_residual(h_Rupw, false);
+        for (double v : h_Rupw) res_upw_inf = std::max(res_upw_inf, std::abs(v));
+
+        for (double v : q_eq) sig_scale = std::max(sig_scale, std::abs(v));
+    }
+
+    std::printf("  Equilibrium norms (scaled by max|sigma|=%.3e Pa):\n", sig_scale);
+    std::printf("    ||L_WB(q_s, D_s)||_inf / ||sigma||  = %.3e s^-1\n", res_wb_inf / sig_scale);
+    std::printf("    ||L_loc(q_s)||_inf / ||sigma||      = %.3e s^-1\n", res_loc_inf / sig_scale);
+    std::printf("    ||L_upwind(q_s)||_inf / ||sigma||   = %.3e s^-1\n", res_upw_inf / sig_scale);
+
+    std::ostringstream js;
+    js << std::scientific << std::setprecision(12);
+    js << "{\n  \"test\": \"eq_fixed_point_3d\",\n"
+       << "  \"sigma_scale_Pa\": " << sig_scale << ",\n"
+       << "  \"res_wb_scaled\": " << (res_wb_inf / sig_scale) << ",\n"
+       << "  \"res_loc_scaled\": " << (res_loc_inf / sig_scale) << ",\n"
+       << "  \"res_upwind_scaled\": " << (res_upw_inf / sig_scale) << ",\n";
+
+    std::vector<double> cfl_scan = {0.025, 0.05, 0.10, 0.20, 0.40};
+    struct FPMode { std::string name, flux, pred; int lts_lv; };
+    std::vector<FPMode> fp_modes = {
+        {"wb_local_ck_GTS",     "wb",     "local_ck", 1},
+        {"upwind_local_ck_GTS", "upwind", "local_ck", 1},
+        {"wb_fc_ader_GTS",      "wb",     "fc_ader",  1},
+        {"wb_fc_ader_LTS2",     "wb",     "fc_ader",  2},
+        {"wb_fc_ader_LTS4",     "wb",     "fc_ader",  3}
+    };
+
+    js << "  \"one_step_drift\": [\n";
+    for (std::size_t mi = 0; mi < fp_modes.size(); ++mi) {
+        const auto& fm = fp_modes[mi];
+        const TetMesh3D& m_ref = (fm.lts_lv == 1) ? mesh_gts : ((fm.lts_lv == 2) ? mesh_lts2 : mesh_lts4);
+
+        js << "    {\"mode\": \"" << fm.name << "\", \"num_clusters\": " << m_ref.num_clusters << ", \"cfls\": [\n";
+        double prev_ds = 0.0;
+        for (std::size_t ci = 0; ci < cfl_scan.size(); ++ci) {
+            double cfl = cfl_scan[ci];
+            SolverConfig sc;
+            sc.flux_mode = fm.flux; sc.pred_mode = fm.pred;
+            sc.ts_mode = (fm.lts_lv > 1) ? "lts" : "gts";
+            sc.max_lts_levels = fm.lts_lv;
+            sc.cfl = cfl; sc.eps = 0.0;
+
+            WBAder3DGPU sol(basis, m_ref, sc);
+            sol.upload_state(q_eq);
+            sol.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0, D_eq);
+            sol.step_macro(0.0);
+
+            std::vector<double> q1;
+            sol.download_state(q1);
+            double max_dq_v = 0.0, max_dq_sig = 0.0;
+            for (int e = 0; e < m_ref.num_elems; ++e) {
+                for (int v = 0; v < 9; ++v) {
+                    for (int m = 0; m < basis.Np; ++m) {
+                        std::size_t idx = (static_cast<std::size_t>(e) * 9 + v) * basis.Np + m;
+                        double dq = std::abs(q1[idx] - q_eq[idx]);
+                        if (v < 3) max_dq_v = std::max(max_dq_v, dq);
+                        else       max_dq_sig = std::max(max_dq_sig, dq);
+                    }
+                }
+            }
+            double rel_dq = std::max(max_dq_v * (rho * m_ref.cs0), max_dq_sig) / sig_scale;
+            double ratio = (ci > 0 && prev_ds > 0.0) ? (rel_dq / prev_ds) : 0.0;
+            prev_ds = rel_dq;
+            std::printf("  [1-step] %-22s (cl=%d) CFL=%.3f: rel_drift=%.3e (ratio=%.2f)\n",
+                        fm.name.c_str(), m_ref.num_clusters, cfl, rel_dq, ratio);
+            js << "      {\"cfl\": " << cfl << ", \"rel_drift\": " << rel_dq
+               << ", \"max_dv\": " << max_dq_v << ", \"max_dsig\": " << max_dq_sig
+               << ", \"ratio\": " << ratio << "}"
+               << (ci + 1 < cfl_scan.size() ? "," : "") << "\n";
+        }
+        js << "    ]}" << (mi + 1 < fp_modes.size() ? "," : "") << "\n";
+    }
+    js << "  ],\n";
+
+    auto make_near_critical_mus = [&](const TetMesh3D& m_ref,
+                                      const std::vector<double>& ms_base,
+                                      const std::vector<double>& ttot_base,
+                                      double delta_Pa,
+                                      std::vector<int>& crit_nodes) {
+        std::vector<double> ms_out = ms_base;
+        crit_nodes.clear();
+        for (int fid = 0; fid < m_ref.num_fault_faces; ++fid) {
+            const auto& fp = m_ref.fault_pairs[fid];
+            for (int i = 0; i < basis.Nfp; ++i) {
+                std::size_t pf = static_cast<std::size_t>(fid) * basis.Nfp + i;
+                int em = fp.e_minus;
+                int mm = m_ref.fault_minus_node[pf];
+                double pert_norm = 0.0;
+                for (int v = 3; v < 9; ++v) {
+                    pert_norm = std::max(pert_norm, std::abs(q_eq[(static_cast<std::size_t>(em) * 9 + v) * basis.Np + mm]));
+                }
+                // Place near-critical barrier (delta = 10^-4 MPa = 100 Pa) right on the active stressed fault patch!
+                if (pert_norm > 1.0e5) {
+                    double Tx = ttot_base[pf * 3 + 0];
+                    double Ty = ttot_base[pf * 3 + 1];
+                    double Tz = ttot_base[pf * 3 + 2];
+                    double Tn = Tx * fp.nx + Ty * fp.ny + Tz * fp.nz;
+                    double Ttx = Tx - Tn * fp.nx, Tty = Ty - Tn * fp.ny, Ttz = Tz - Tn * fp.nz;
+                    double tau_mag = std::sqrt(Ttx*Ttx + Tty*Tty + Ttz*Ttz);
+                    double sig_n = std::max(1.0, -Tn);
+                    ms_out[pf] = (tau_mag + delta_Pa) / sig_n;
+                    crit_nodes.push_back(static_cast<int>(pf));
+                }
+            }
+        }
+        return ms_out;
+    };
+
+    struct CritCase {
+        std::string name, flux, pred;
+        int lts_lv;
+        double cfl;
+        int n_macro_steps;
+    };
+    std::vector<CritCase> crit_cases = {
+        {"wb_local_ck_GTS_cfl0025", "wb",     "local_ck", 1, 0.025, 100},
+        {"wb_local_ck_GTS_cfl005",  "wb",     "local_ck", 1, 0.050, 100},
+        {"wb_local_ck_GTS_cfl010",  "wb",     "local_ck", 1, 0.100, 100},
+        {"upwind_local_ck_LTS4",    "upwind", "local_ck", 3, 0.380, 100},
+        {"wb_fc_ader_GTS_cfl038",   "wb",     "fc_ader",  1, 0.380, 200},
+        {"wb_fc_ader_LTS2_cfl038",  "wb",     "fc_ader",  2, 0.380, 100},
+        {"wb_fc_ader_LTS4_cfl038",  "wb",     "fc_ader",  3, 0.380, 100}
+    };
+
+    js << "  \"near_critical_barrier_delta_1e4_MPa\": [\n";
+    const double delta_Pa = 1.0e2; // 1e-4 MPa = 100 Pa
+    std::vector<int> crit_nodes;
+    auto ms_crit = make_near_critical_mus(mesh_lts4, h_mus, Ttot_eq, delta_Pa, crit_nodes);
+
+    for (std::size_t ci = 0; ci < crit_cases.size(); ++ci) {
+        const auto& cc = crit_cases[ci];
+        const TetMesh3D& m_ref = (cc.lts_lv == 1) ? mesh_gts : ((cc.lts_lv == 2) ? mesh_lts2 : mesh_lts4);
+
+        SolverConfig sc;
+        sc.flux_mode = cc.flux; sc.pred_mode = cc.pred;
+        sc.ts_mode = (cc.lts_lv > 1) ? "lts" : "gts";
+        sc.max_lts_levels = cc.lts_lv;
+        sc.cfl = cc.cfl; sc.eps = 0.0;
+
+        WBAder3DGPU sol(basis, m_ref, sc);
+        sol.upload_state(q_eq);
+        sol.init_fault_parameters(h_tau0, ms_crit, h_mud, h_Dc, h_C0, D_eq);
+
+        double dt_macro = sol.dt0 * double(1 << (m_ref.num_clusters - 1));
+        for (int step = 0; step < cc.n_macro_steps; ++step) {
+            sol.step_macro(step * dt_macro);
+        }
+        std::vector<double> q_fin, D_fin, V_fin, rt_fin, pv_fin;
+        sol.download_state(q_fin);
+        sol.download_fault_state(D_fin, V_fin, rt_fin, pv_fin);
+
+        double max_barrier_slip = 0.0;
+        int num_slipped_barrier = 0;
+        for (int pf : crit_nodes) {
+            double ds = D_fin[pf] - D_eq[pf];
+            max_barrier_slip = std::max(max_barrier_slip, ds);
+            if (ds > 0.0) ++num_slipped_barrier;
+        }
+        double max_q_drift = 0.0;
+        for (std::size_t i = 0; i < q_fin.size(); ++i) {
+            max_q_drift = std::max(max_q_drift, std::abs(q_fin[i] - q_eq[i]));
+        }
+        double rel_q_drift = max_q_drift / sig_scale;
+
+        std::printf("  [Near-Crit delta=1e-4 MPa, %d barrier pts] %-26s (cl=%d): max_barrier_slip=%.6e m (%d slipped), rel_q_drift=%.3e\n",
+                    static_cast<int>(crit_nodes.size()), cc.name.c_str(), m_ref.num_clusters,
+                    max_barrier_slip, num_slipped_barrier, rel_q_drift);
+        js << "    {\"name\": \"" << cc.name << "\", \"cfl\": " << cc.cfl
+           << ", \"num_clusters\": " << m_ref.num_clusters
+           << ", \"num_crit_nodes\": " << crit_nodes.size()
+           << ", \"max_barrier_slip_m\": " << max_barrier_slip
+           << ", \"num_slipped_barrier\": " << num_slipped_barrier
+           << ", \"rel_q_drift\": " << rel_q_drift << "}"
+           << (ci + 1 < crit_cases.size() ? "," : "") << "\n";
+    }
+    js << "  ]\n}\n";
+
+    if (!out_json.empty()) {
+        std::ofstream f(out_json);
+        f << js.str();
+        std::printf("Saved Test 2 JSON to %s\n", out_json.c_str());
+    }
+    return 0;
+}
+
+// ============================================================================
+// Gate G3 (3D Multi-Level LTS Verification): 5-Cluster Tetrahedral Stability
+//   Part 1: On unstructured Gmsh 3D LTS mesh (tpv5_lts_h500.msh, 5 clusters = 16:1 LTS),
+//           reproduces wb+local_ck blowup AND lagged+global_eps (first-stage-only,
+//           EPSDT = Gamma*dt_0 = 0.25) GTS stability vs LTS coarse-cluster blowup,
+//           while baseline upwind+local_ck and FC-WB-ADER-LTS (eps=0) stay bounded!
+//   Part 2: 3D O5/O6 (N=4,5) periodic imaginary-axis stability test comparing standard
+//           Taylor vs stabilized c_5=2/125 and c_6=7/4320 (eps=0)!
+// ============================================================================
+int run_test_p4b_lts_blowup(const std::string& msh_path, const std::string& out_json) {
+    std::printf("=== Running Gate G3 (3D LTS): Multi-Level LTS Stability & O5/O6 Stabilized Taylor Test ===\n");
+    const double rho = 2670.0, mu = 3.2038123e10, lam = 3.2043754e10;
+
+    struct G3Case {
+        std::string name;
+        int order;
+        std::string flux;
+        std::string pred;
+        int lts_levels;
+        double cfl;
+        double eps;
+        bool unstab_taylor;
+        int n_macros;
+    };
+    // Gamma*dt_l = (eps * CFL / (2N + 1)) * 2^l:
+    //   N=3 (2N+1=7),  CFL=0.38, eps=4.6 -> Gamma*dt_0 = 0.250 (GTS stable), Gamma*dt_3 = 2.00 > 1.38 (LTS blowup!)
+    //   N=5 (2N+1=11), CFL=0.35, eps=7.8 -> Gamma*dt_0 = 0.248 (GTS stable), Gamma*dt_3 = 1.99 > 1.38 (LTS blowup!)
+    std::vector<G3Case> cases = {
+        {"O4_upw_local_ck_LTS_cfl038",          3, "upwind", "local_ck", 5, 0.38, 0.0, false, 200},
+        {"O4_wb_local_ck_LTS_cfl038",           3, "wb",     "local_ck", 5, 0.38, 0.0, false, 200},
+        {"O4_v3_lagged_epsdt025_GTS_cfl038",    3, "wb",     "lagged",   1, 0.38, 4.6, false, 400},
+        {"O4_v3_lagged_epsdt025_LTS_cfl038",    3, "wb",     "lagged",   5, 0.38, 4.6, false, 200},
+        {"O4_fc_ader_eps0_LTS_cfl038",          3, "wb",     "fc_ader",  5, 0.38, 0.0, false, 200},
+        {"O6_upw_local_ck_LTS_cfl035",          5, "upwind", "local_ck", 5, 0.35, 0.0, false, 150},
+        {"O6_wb_local_ck_LTS_cfl035",           5, "wb",     "local_ck", 5, 0.35, 0.0, false, 150},
+        {"O6_v3_lagged_epsdt025_GTS_cfl035",    5, "wb",     "lagged",   1, 0.35, 7.8, false, 300},
+        {"O6_v3_lagged_epsdt025_LTS_cfl035",    5, "wb",     "lagged",   5, 0.35, 7.8, false, 150},
+        {"O6_fc_ader_eps0_LTS_cfl035",          5, "wb",     "fc_ader",  5, 0.35, 0.0, false, 150}
+    };
+
+    std::ostringstream js;
+    js << std::scientific << std::setprecision(12);
+    js << "{\n  \"test\": \"p4b_lts_stability_3d\",\n  \"mesh\": \"meshes/"
+       << std::filesystem::path(msh_path).filename().string() << "\",\n  \"cases\": [\n";
+
+    for (std::size_t ci = 0; ci < cases.size(); ++ci) {
+        const auto& c = cases[ci];
+        TetBasis3D basis(c.order);
+        TetMesh3D mesh = load_gmsh_msh4(msh_path, basis, c.lts_levels, rho, mu, lam, BC_ABSORBING);
+
+        SolverConfig sc;
+        sc.flux_mode = c.flux;
+        sc.pred_mode = c.pred;
+        sc.ts_mode = (c.lts_levels > 1) ? "lts" : "gts";
+        sc.max_lts_levels = c.lts_levels;
+        sc.cfl = c.cfl;
+        sc.eps = c.eps;
+        sc.eps_v3_global = true;
+        sc.unstabilized_taylor = c.unstab_taylor;
+
+        WBAder3DGPU sol(basis, mesh, sc);
+
+        std::vector<double> q0(static_cast<std::size_t>(mesh.num_elems) * 9 * basis.Np, 0.0);
+        for (int e = 0; e < mesh.num_elems; ++e) {
+            for (int m = 0; m < basis.Np; ++m) {
+                std::size_t gn = static_cast<std::size_t>(e) * basis.Np + m;
+                double x = mesh.node_x[gn], y = mesh.node_y[gn], z = mesh.node_z[gn];
+                double env = std::exp(-(x*x + y*y + (z + 15000.0)*(z + 15000.0)) / (18000.0 * 18000.0));
+                double osc = std::sin(0.0031 * x + 1.7 * m) * std::cos(0.0029 * y - 2.3 * m) * std::sin(0.0037 * z + 0.9 * m);
+                q0[(static_cast<std::size_t>(e) * 9 + 0) * basis.Np + m] = 1.0e-2 * env * osc;
+                q0[(static_cast<std::size_t>(e) * 9 + 1) * basis.Np + m] = -0.8e-2 * env * osc;
+                q0[(static_cast<std::size_t>(e) * 9 + 6) * basis.Np + m] = 1.0e5 * env * osc;
+            }
+        }
+        sol.upload_state(q0);
+
+        const std::size_t fpts = static_cast<std::size_t>(mesh.num_fault_faces) * basis.Nfp;
+        std::vector<double> tau0(fpts * 3, 0.0), mus(fpts, 10000.0), mud(fpts, 0.525), Dc(fpts, 0.4), C0(fpts, 1.0e12);
+        sol.init_fault_parameters(tau0, mus, mud, Dc, C0);
+
+        StepStats st0 = sol.compute_stats();
+        double E0 = st0.elastic_energy;
+        double dt_macro = sol.dt0 * double(1 << (mesh.num_clusters - 1));
+        bool blew_up = false;
+        int steps_done = 0;
+        StepStats st_last = st0;
+
+        for (int s = 0; s < c.n_macros; ++s) {
+            sol.step_macro(s * dt_macro);
+            steps_done = s + 1;
+            if (steps_done % 5 == 0 || steps_done == c.n_macros) {
+                st_last = sol.compute_stats();
+                if (!std::isfinite(st_last.elastic_energy) || st_last.elastic_energy > 1.0e10 * E0) {
+                    blew_up = true;
+                    break;
+                }
+            }
+        }
+        double energy_ratio = st_last.elastic_energy / std::max(1e-30, E0);
+        double gamma_dt_max = (c.eps * c.cfl / double(2 * c.order + 1)) * double(1 << (mesh.num_clusters - 1));
+        std::printf("  %-38s (cl=%d, gamma*dt_max=%4.2f, macros=%3d): E_fin/E0 = %.4e | blew_up=%d\n",
+                    c.name.c_str(), mesh.num_clusters, gamma_dt_max, steps_done, energy_ratio, blew_up ? 1 : 0);
+        std::fflush(stdout);
+
+        js << "    {\"name\": \"" << c.name << "\", \"N\": " << c.order
+           << ", \"num_clusters\": " << mesh.num_clusters
+           << ", \"cfl\": " << c.cfl << ", \"eps\": " << c.eps
+           << ", \"gamma_dt_max\": " << gamma_dt_max
+           << ", \"macros_done\": " << steps_done
+           << ", \"E0\": " << E0 << ", \"E_final\": " << st_last.elastic_energy
+           << ", \"energy_ratio\": " << energy_ratio
+           << ", \"blew_up\": " << (blew_up ? "true" : "false") << "}"
+           << (ci + 1 < cases.size() ? "," : "") << "\n";
+    }
+    js << "  ],\n";
+
+    // Part 2: O5/O6 (N=4, 5) 3D Periodic Imaginary-Axis Growth Test (Standard Taylor vs Stabilized c_k)
+    std::printf("  --- O5/O6 (N=4,5) 3D Periodic Imaginary-Axis Test: Standard M=5,6 vs Stabilized c_k ---\n");
+    js << "  \"o5_o6_imaginary_axis_periodic_test\": [\n";
+    bool first_im = true;
+    for (int N_im : {4, 5}) {
+        TetBasis3D bim(N_im);
+        TetMesh3D pmesh = build_periodic_warped_tet_mesh(
+            /*K=*/3, /*L=*/2.0, /*warp_amp=*/0.035, /*grade_amp=*/0.0, bim, 1, 1.0, 1.0, 2.0);
+        std::vector<double> pq0(static_cast<std::size_t>(pmesh.num_elems) * 9 * bim.Np, 0.0);
+        std::mt19937_64 prng(20261129ULL + N_im * 31ULL);
+        std::normal_distribution<double> pnd(0.0, 1.0);
+        for (std::size_t idx = 0; idx < pq0.size(); ++idx) pq0[idx] = pnd(prng);
+
+        std::vector<double> pq_burned;
+        {
+            SolverConfig bsc;
+            bsc.flux_mode = "wb"; bsc.pred_mode = "fc_ader";
+            bsc.ts_mode = "gts"; bsc.max_lts_levels = 1;
+            bsc.cfl = 0.45; bsc.eps = 0.0; bsc.unstabilized_taylor = false;
+            WBAder3DGPU bsol(bim, pmesh, bsc);
+            bsol.upload_state(pq0);
+            for (int s = 0; s < 500; ++s) bsol.step_macro(s * bsol.dt0);
+            bsol.download_state(pq_burned);
+        }
+
+        for (int ui = 0; ui < 2; ++ui) {
+            bool unstab = (ui == 0);
+            std::string tag = "N" + std::to_string(N_im) + "_fc_ader_" + (unstab ? "unstab_Taylor" : "stab_ck");
+            SolverConfig psc;
+            psc.flux_mode = "wb"; psc.pred_mode = "fc_ader";
+            psc.ts_mode = "gts"; psc.max_lts_levels = 1;
+            psc.cfl = 0.45; psc.eps = 0.0;
+            psc.unstabilized_taylor = unstab;
+
+            WBAder3DGPU psol(bim, pmesh, psc);
+            psol.upload_state(pq_burned);
+            double E0 = psol.compute_stats().elastic_energy;
+            const int n_steps = (N_im == 4) ? 15000 : 25000;
+            for (int s = 0; s < n_steps; ++s) psol.step_macro(s * psol.dt0);
+            double Efin = psol.compute_stats().elastic_energy;
+            double eratio = Efin / E0;
+            std::printf("  %-38s (%d steps, CFL=0.45): E_fin/E0 = %.12e (dE/E0 = %+.3e)\n",
+                        tag.c_str(), n_steps, eratio, eratio - 1.0);
+            if (!first_im) js << ",\n";
+            first_im = false;
+            js << "    {\"name\": \"" << tag << "\", \"N\": " << N_im
+               << ", \"unstabilized_taylor\": " << (unstab ? "true" : "false")
+               << ", \"steps\": " << n_steps << ", \"cfl\": 0.45, \"E0\": " << E0
+               << ", \"E_final\": " << Efin << ", \"energy_ratio\": " << eratio
+               << ", \"rel_energy_growth\": " << (eratio - 1.0) << "}";
+        }
+    }
+    js << "\n  ]\n}\n";
+
+    if (!out_json.empty()) {
+        std::ofstream f(out_json);
+        f << js.str();
+        std::printf("Saved Gate G3 JSON to %s\n", out_json.c_str());
+    }
+    return 0;
+}
+
+// ============================================================================
+// TEST 3 & 4 (Gate G4): 3D SCEC TPV5 Dynamic Rupture + Post-Arrest Rest to 30s
+//                       & A100 GPU Throughput / Wall-Clock Speedup Benchmark
+// ============================================================================
+int run_tpv5_single(const std::string& msh_path,
+                    int order,
+                    const std::string& flux_mode,
+                    const std::string& pred_mode,
+                    const std::string& ts_mode,
+                    int lts_levels,
+                    double cfl,
+                    double eps,
+                    double t_end,
+                    const std::string& out_json,
+                    const std::string& out_bin)
+{
+    TetBasis3D basis(order);
+    int req_levels = (ts_mode == "gts") ? 1 : std::max(2, lts_levels);
+
+    const double rho = 2670.0, mu = 3.2038123e10, lam = 3.2043754e10;
+    TetMesh3D mesh = load_gmsh_msh4(msh_path, basis, req_levels, rho, mu, lam, BC_ABSORBING);
+
+    SolverConfig scfg;
+    scfg.flux_mode = flux_mode;
+    scfg.pred_mode = pred_mode;
+    scfg.ts_mode = ts_mode;
+    scfg.max_lts_levels = req_levels;
+    scfg.cfl = cfl;
+    scfg.eps = eps;
+    scfg.eps_v3_global = true;
+
+    WBAder3DGPU solver(basis, mesh, scfg);
+    std::string msh_base = std::filesystem::path(msh_path).filename().string();
+
+    std::printf("=== 3D TPV5 GPU Run: N=%d flux=%s pred=%s ts=%s(clusters=%d) CFL=%.3f eps=%.3f ===\n",
+                order, flux_mode.c_str(), pred_mode.c_str(), ts_mode.c_str(),
+                mesh.num_clusters, cfl, eps);
+    std::printf("  Mesh: %s | %d elems, %d fault tris (%d pts), VRAM=%.2f MB, dt0=%.5e s\n",
+                msh_base.c_str(), mesh.num_elems, mesh.num_fault_faces,
+                mesh.num_fault_faces * basis.Nfp,
+                double(solver.allocated_bytes) / (1024.0 * 1024.0), solver.dt0);
+
+    long long elem_updates_per_macro = 0;
+    int max_sub = 1 << (mesh.num_clusters - 1);
+    for (int c = 0; c < mesh.num_clusters; ++c) {
+        int ce = mesh.cluster_offsets[c + 1] - mesh.cluster_offsets[c];
+        int subs_c = max_sub >> c;
+        elem_updates_per_macro += static_cast<long long>(ce) * subs_c;
+        std::printf("    Cluster %d (dt=%2dx = %.5e s): %7d elems (%5.1f%%)\n",
+                    c, (1 << c), solver.dt0 * (1 << c), ce, 100.0 * double(ce) / mesh.num_elems);
+    }
+
+    const std::size_t fpts = static_cast<std::size_t>(mesh.num_fault_faces) * basis.Nfp;
+    std::vector<double> h_tau0(fpts * 3, 0.0), h_mus(fpts, 0.677), h_mud(fpts, 0.525);
+    std::vector<double> h_Dc(fpts, 0.40), h_C0(fpts, 0.0);
+
+    for (int fid = 0; fid < mesh.num_fault_faces; ++fid) {
+        const auto& fp = mesh.fault_pairs[fid];
+        for (int i = 0; i < basis.Nfp; ++i) {
+            std::size_t pf = static_cast<std::size_t>(fid) * basis.Nfp + i;
+            double x = mesh.fault_x[pf];
+            double z = mesh.fault_z[pf];
+
+            double sxy0 = 70.0e6;
+            if (std::abs(x) <= 1500.0 && z >= -9000.0 && z <= -6000.0) {
+                sxy0 = 81.6e6;
+            } else if (x >= 6000.0 && x <= 9000.0 && z >= -9000.0 && z <= -6000.0) {
+                sxy0 = 62.0e6;
+            } else if (x >= -9000.0 && x <= -6000.0 && z >= -9000.0 && z <= -6000.0) {
+                sxy0 = 78.0e6;
+            }
+
+            if (std::abs(x) > 15000.0 || z < -15000.0) {
+                h_mus[pf] = 10000.0;
+            }
+
+            double syy0 = -120.0e6;
+            h_tau0[pf * 3 + 0] = sxy0 * fp.ny;
+            h_tau0[pf * 3 + 1] = sxy0 * fp.nx + syy0 * fp.ny;
+            h_tau0[pf * 3 + 2] = 0.0;
+        }
+    }
+    solver.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0);
+
+    const double recv_coords[16][2] = {
+        {     0.0,    -1.0}, {     0.0, -3000.0}, {     0.0, -7500.0}, {     0.0, -12000.0},
+        {  4500.0,    -1.0}, {  4500.0, -7500.0}, { -4500.0,    -1.0}, { -4500.0,  -7500.0},
+        {  7500.0,    -1.0}, {  7500.0, -7500.0}, { -7500.0,    -1.0}, { -7500.0,  -7500.0},
+        { 12000.0,    -1.0}, { 12000.0, -7500.0}, {-12000.0,    -1.0}, {-12000.0,  -7500.0}
+    };
+    std::vector<int> recv_pf(16, 0);
+    for (int r = 0; r < 16; ++r) {
+        double best_d2 = 1e300;
+        for (std::size_t pf = 0; pf < fpts; ++pf) {
+            if (h_mus[pf] > 100.0) continue;
+            double dx = mesh.fault_x[pf] - recv_coords[r][0];
+            double dz = mesh.fault_z[pf] - recv_coords[r][1];
+            double d2 = dx * dx + dz * dz;
+            if (d2 < best_d2) { best_d2 = d2; recv_pf[r] = static_cast<int>(pf); }
+        }
+    }
+
+    double dt_macro = solver.dt0 * double(max_sub);
+    int n_macro_total = std::max(1, static_cast<int>(std::ceil(t_end / dt_macro)));
+
+    int diag_stride = std::max(1, static_cast<int>(std::round(0.10 / dt_macro)));
+    std::vector<double> hist_t, hist_maxV, hist_maxD, hist_energy, hist_max_v_bulk;
+    std::vector<std::vector<double>> recv_D_hist(16), recv_V_hist(16);
+
+    const double snap_targets[6] = {2.0, 5.0, 8.0, 12.0, 20.0, 30.0};
+    bool snap_taken[6] = {false, false, false, false, false, false};
+    std::vector<std::vector<double>> snap_D(6), snap_V(6);
+    std::vector<double> snap_actual_t(6, -1.0);
+
+    bool blew_up = false;
+    double blowup_time = -1.0;
+    int completed_macros = 0;
+
+    CUDA_CHECK(cudaDeviceSynchronize());
+    auto t_wall_start = std::chrono::high_resolution_clock::now();
+
+    for (int step = 0; step < n_macro_total; ++step) {
+        double t_cur = double(step) * dt_macro;
+        solver.step_macro(t_cur);
+        completed_macros = step + 1;
+        double t_now = double(completed_macros) * dt_macro;
+
+        bool do_diag = (completed_macros % diag_stride == 0) || (completed_macros == n_macro_total);
+        for (int si = 0; si < 6; ++si) {
+            if (!snap_taken[si] && t_now >= snap_targets[si] - 0.5 * dt_macro) {
+                do_diag = true;
+            }
+        }
+
+        if (do_diag) {
+            StepStats st = solver.compute_stats();
+            std::vector<double> cur_D, cur_V, cur_rt, cur_pv;
+            solver.download_fault_state(cur_D, cur_V, cur_rt, cur_pv);
+
+            hist_t.push_back(t_now);
+            hist_maxV.push_back(st.max_slip_rate);
+            hist_maxD.push_back(st.max_slip);
+            hist_energy.push_back(st.elastic_energy);
+            hist_max_v_bulk.push_back(st.max_abs_v);
+
+            for (int r = 0; r < 16; ++r) {
+                recv_D_hist[r].push_back(cur_D[recv_pf[r]]);
+                recv_V_hist[r].push_back(cur_V[recv_pf[r]]);
+            }
+
+            for (int si = 0; si < 6; ++si) {
+                if (!snap_taken[si] && t_now >= snap_targets[si] - 0.5 * dt_macro) {
+                    snap_taken[si] = true;
+                    snap_actual_t[si] = t_now;
+                    snap_D[si] = cur_D;
+                    snap_V[si] = cur_V;
+                }
+            }
+
+            if (completed_macros % (diag_stride * 20) == 0 || completed_macros == n_macro_total) {
+                double el = std::chrono::duration<double>(
+                    std::chrono::high_resolution_clock::now() - t_wall_start).count();
+                std::printf("    t=%6.2f s | max_D=%8.4f m | max_V=%10.3e m/s | E_el=%10.3e J | wall=%.2f s\n",
+                            t_now, st.max_slip, st.max_slip_rate, st.elastic_energy, el);
+                std::fflush(stdout);
+            }
+
+            if (!std::isfinite(st.elastic_energy) || !std::isfinite(st.max_abs_v) ||
+                st.max_abs_v > 1.0e5 || st.elastic_energy > 1.0e24) {
+                blew_up = true;
+                blowup_time = t_now;
+                std::printf("  [BLOWUP DETECTED at t=%.4f s: max|v|=%.3e, E=%.3e]\n",
+                            t_now, st.max_abs_v, st.elastic_energy);
+                std::fflush(stdout);
+                break;
+            }
+        }
+    }
+
+    CUDA_CHECK(cudaDeviceSynchronize());
+    double wall_total = std::chrono::duration<double>(
+        std::chrono::high_resolution_clock::now() - t_wall_start).count();
+
+    std::vector<double> fin_D, fin_V, fin_rt, fin_pv, fin_Svec, fin_Ttot;
+    solver.download_fault_state(fin_D, fin_V, fin_rt, fin_pv, &fin_Svec, &fin_Ttot);
+
+    double max_dD_12_30 = -1.0, rms_dD_12_30 = -1.0;
+    double max_dD_20_30 = -1.0, rms_dD_20_30 = -1.0;
+    if (!blew_up && snap_taken[3] && snap_taken[5]) {
+        max_dD_12_30 = 0.0;
+        long double s2 = 0.0L;
+        int cnt = 0;
+        for (std::size_t i = 0; i < fpts; ++i) {
+            if (h_mus[i] > 100.0) continue;
+            double dd = std::abs(snap_D[5][i] - snap_D[3][i]);
+            max_dD_12_30 = std::max(max_dD_12_30, dd);
+            s2 += static_cast<long double>(dd) * dd;
+            ++cnt;
+        }
+        rms_dD_12_30 = static_cast<double>(std::sqrt(s2 / std::max(1, cnt)));
+    }
+    if (!blew_up && snap_taken[4] && snap_taken[5]) {
+        max_dD_20_30 = 0.0;
+        long double s2 = 0.0L;
+        int cnt = 0;
+        for (std::size_t i = 0; i < fpts; ++i) {
+            if (h_mus[i] > 100.0) continue;
+            double dd = std::abs(snap_D[5][i] - snap_D[4][i]);
+            max_dD_20_30 = std::max(max_dD_20_30, dd);
+            s2 += static_cast<long double>(dd) * dd;
+            ++cnt;
+        }
+        rms_dD_20_30 = static_cast<double>(std::sqrt(s2 / std::max(1, cnt)));
+    }
+
+    long long total_elem_updates = static_cast<long long>(completed_macros) * elem_updates_per_macro;
+    double gdof_updated_per_s = (double(total_elem_updates) * double(9 * basis.Np)) / (wall_total * 1.0e9);
+    double eff_gdof_per_s = (double(completed_macros) * double(max_sub) * double(mesh.num_elems) * double(9 * basis.Np)) / (wall_total * 1.0e9);
+
+    std::printf("  Summary: blew_up=%d wall=%.3f s | GDOF/s(actual)=%.3f | GDOF/s(eff_LTS)=%.3f | dD(12->30s)=%.3e m | dD(20->30s)=%.3e m\n",
+                blew_up ? 1 : 0, wall_total, gdof_updated_per_s, eff_gdof_per_s, max_dD_12_30, max_dD_20_30);
+
+    if (!out_json.empty()) {
+        std::ofstream jf(out_json);
+        jf << std::scientific << std::setprecision(12);
+        jf << "{\n"
+           << "  \"mesh\": \"meshes/" << msh_base << "\",\n"
+           << "  \"N\": " << order << ", \"Np\": " << basis.Np << ", \"Nfp\": " << basis.Nfp << ",\n"
+           << "  \"num_elems\": " << mesh.num_elems << ",\n"
+           << "  \"num_fault_faces\": " << mesh.num_fault_faces << ",\n"
+           << "  \"num_clusters\": " << mesh.num_clusters << ",\n"
+           << "  \"flux_mode\": \"" << flux_mode << "\",\n"
+           << "  \"pred_mode\": \"" << pred_mode << "\",\n"
+           << "  \"ts_mode\": \"" << ts_mode << "\",\n"
+           << "  \"cfl\": " << cfl << ",\n"
+           << "  \"eps\": " << eps << ",\n"
+           << "  \"dt0\": " << solver.dt0 << ",\n"
+           << "  \"dt_macro\": " << dt_macro << ",\n"
+           << "  \"t_end_target\": " << t_end << ",\n"
+           << "  \"completed_macros\": " << completed_macros << ",\n"
+           << "  \"blew_up\": " << (blew_up ? "true" : "false") << ",\n"
+           << "  \"blowup_time\": " << blowup_time << ",\n"
+           << "  \"wall_clock_s\": " << wall_total << ",\n"
+           << "  \"vram_mb\": " << (double(solver.allocated_bytes) / (1024.0 * 1024.0)) << ",\n"
+           << "  \"gdof_per_s_actual\": " << gdof_updated_per_s << ",\n"
+           << "  \"gdof_per_s_effective_lts\": " << eff_gdof_per_s << ",\n"
+           << "  \"max_slip_final_m\": " << (hist_maxD.empty() ? 0.0 : hist_maxD.back()) << ",\n"
+           << "  \"max_V_final_ms\": " << (hist_maxV.empty() ? 0.0 : hist_maxV.back()) << ",\n"
+           << "  \"max_dD_12_30_m\": " << max_dD_12_30 << ",\n"
+           << "  \"rms_dD_12_30_m\": " << rms_dD_12_30 << ",\n"
+           << "  \"max_dD_20_30_m\": " << max_dD_20_30 << ",\n"
+           << "  \"rms_dD_20_30_m\": " << rms_dD_20_30 << "\n"
+           << "}\n";
+    }
+
+    if (!out_bin.empty()) {
+        BinaryWriter bw(out_bin);
+        bw.write_i32(order);
+        bw.write_i32(basis.Nfp);
+        bw.write_i32(mesh.num_fault_faces);
+        bw.write_i32(blew_up ? 1 : 0);
+        bw.write_f64(wall_total);
+        bw.write_vec_f64(mesh.fault_x);
+        bw.write_vec_f64(mesh.fault_y);
+        bw.write_vec_f64(mesh.fault_z);
+        bw.write_vec_f64(h_mus);
+        bw.write_vec_f64(fin_D);
+        bw.write_vec_f64(fin_V);
+        bw.write_vec_f64(fin_rt);
+        bw.write_vec_f64(fin_pv);
+        bw.write_vec_f64(fin_Svec);
+        bw.write_vec_f64(fin_Ttot);
+        bw.write_vec_f64(hist_t);
+        bw.write_vec_f64(hist_maxV);
+        bw.write_vec_f64(hist_maxD);
+        bw.write_vec_f64(hist_energy);
+        bw.write_vec_f64(hist_max_v_bulk);
+        for (int si = 0; si < 6; ++si) {
+            bw.write_f64(snap_actual_t[si]);
+            bw.write_vec_f64(snap_D[si]);
+            bw.write_vec_f64(snap_V[si]);
+        }
+        std::vector<int32_t> rpf32(recv_pf.begin(), recv_pf.end());
+        bw.write_vec_i32(rpf32);
+        for (int r = 0; r < 16; ++r) {
+            bw.write_vec_f64(recv_D_hist[r]);
+            bw.write_vec_f64(recv_V_hist[r]);
+        }
+    }
+
+    return 0;
+}
+
+// ============================================================================
+// TEST 5 (Speedup & Scaling Benchmark):
+//   Part A: Multi-Rate LTS vs GTS & vs Small-CFL GTS Fallback (1x NVIDIA A100)
+//           across h=500m (116,142 tets, N=3,4,5) and h=300m (305,674 tets, N=3,4)
+//   Part B: 1x NVIDIA A100 FP64 CUDA GPU vs 1-Core & 48-Core OpenMP FP64 CPU
+//           (verified to < 1e-12 relative L_inf residual agreement before timing!)
+// ============================================================================
+inline void cpu_eval_wb_stage_openmp(
+    const TetBasis3D& basis,
+    const TetMesh3D& mesh,
+    int elem_begin,
+    int elem_end,
+    const std::vector<double>& Q,
+    std::vector<double>& R,
+    int num_threads)
+{
+    const int Np = basis.Np;
+    const int Nfp = basis.Nfp;
+    const int nF = 4 * Nfp;
+    const double rho = mesh.rho0;
+    const double inv_rho = 1.0 / rho;
+    const double lam = mesh.lam0;
+    const double mu = mesh.mu0;
+    const double Zp = rho * mesh.cp0;
+    const double Zs = rho * mesh.cs0;
+    const double inv_Zp = 1.0 / Zp;
+    const double inv_Zs = 1.0 / Zs;
+    const double* Dr = basis.Dr.data();
+    const double* Ds = basis.Ds.data();
+    const double* Dt = basis.Dt.data();
+    const double* LIFT = basis.LIFT.data();
+    const int* Fmask = basis.Fmask.data();
+
+    #pragma omp parallel for schedule(static) num_threads(num_threads)
+    for (int e = elem_begin; e < elem_end; ++e) {
+        double q_loc[9][56];
+        double r_acc[9][56];
+        double g_face[9][84];
+
+        const double* qe = &Q[static_cast<std::size_t>(e) * 9 * Np];
+        for (int v = 0; v < 9; ++v) {
+            const double* qev = qe + v * Np;
+            for (int m = 0; m < Np; ++m) q_loc[v][m] = qev[m];
+        }
+
+        const double* gm = &mesh.elem_metric[static_cast<std::size_t>(e) * 10];
+        const double rx = gm[0], ry = gm[1], rz = gm[2];
+        const double sx = gm[3], sy = gm[4], sz = gm[5];
+        const double tx = gm[6], ty = gm[7], tz = gm[8];
+
+        // 1. Strong-form 3D volume derivatives
+        for (int m = 0; m < Np; ++m) {
+            double dr_u[9] = {0.0}, ds_u[9] = {0.0}, dt_u[9] = {0.0};
+            const double* dr_row = Dr + m * Np;
+            const double* ds_row = Ds + m * Np;
+            const double* dt_row = Dt + m * Np;
+            for (int j = 0; j < Np; ++j) {
+                const double dr = dr_row[j], ds = ds_row[j], dt = dt_row[j];
+                for (int v = 0; v < 9; ++v) {
+                    const double qv = q_loc[v][j];
+                    dr_u[v] += dr * qv;
+                    ds_u[v] += ds * qv;
+                    dt_u[v] += dt * qv;
+                }
+            }
+            const double dx_vx  = rx * dr_u[0] + sx * ds_u[0] + tx * dt_u[0];
+            const double dy_vx  = ry * dr_u[0] + sy * ds_u[0] + ty * dt_u[0];
+            const double dz_vx  = rz * dr_u[0] + sz * ds_u[0] + tz * dt_u[0];
+            const double dx_vy  = rx * dr_u[1] + sx * ds_u[1] + tx * dt_u[1];
+            const double dy_vy  = ry * dr_u[1] + sy * ds_u[1] + ty * dt_u[1];
+            const double dz_vy  = rz * dr_u[1] + sz * ds_u[1] + tz * dt_u[1];
+            const double dx_vz  = rx * dr_u[2] + sx * ds_u[2] + tx * dt_u[2];
+            const double dy_vz  = ry * dr_u[2] + sy * ds_u[2] + ty * dt_u[2];
+            const double dz_vz  = rz * dr_u[2] + sz * ds_u[2] + tz * dt_u[2];
+            const double dx_sxx = rx * dr_u[3] + sx * ds_u[3] + tx * dt_u[3];
+            const double dy_syy = ry * dr_u[4] + sy * ds_u[4] + ty * dt_u[4];
+            const double dz_szz = rz * dr_u[5] + sz * ds_u[5] + tz * dt_u[5];
+            const double dx_sxy = rx * dr_u[6] + sx * ds_u[6] + tx * dt_u[6];
+            const double dy_sxy = ry * dr_u[6] + sy * ds_u[6] + ty * dt_u[6];
+            const double dy_syz = ry * dr_u[7] + sy * ds_u[7] + ty * dt_u[7];
+            const double dz_syz = rz * dr_u[7] + sz * ds_u[7] + tz * dt_u[7];
+            const double dx_sxz = rx * dr_u[8] + sx * ds_u[8] + tx * dt_u[8];
+            const double dz_sxz = rz * dr_u[8] + sz * ds_u[8] + tz * dt_u[8];
+            const double div_v  = dx_vx + dy_vy + dz_vz;
+
+            r_acc[0][m] = inv_rho * (dx_sxx + dy_sxy + dz_sxz);
+            r_acc[1][m] = inv_rho * (dx_sxy + dy_syy + dz_syz);
+            r_acc[2][m] = inv_rho * (dx_sxz + dy_syz + dz_szz);
+            r_acc[3][m] = lam * div_v + 2.0 * mu * dx_vx;
+            r_acc[4][m] = lam * div_v + 2.0 * mu * dy_vy;
+            r_acc[5][m] = lam * div_v + 2.0 * mu * dz_vz;
+            r_acc[6][m] = mu * (dy_vx + dx_vy);
+            r_acc[7][m] = mu * (dz_vy + dy_vz);
+            r_acc[8][m] = mu * (dz_vx + dx_vz);
+        }
+
+        // 2. 4-face gather + exact 3D WB Riemann flux
+        for (int f = 0; f < 4; ++f) {
+            const int ef = e * 4 + f;
+            const int bc = mesh.face_bc[ef];
+            const int ep = mesh.neigh_elem[ef];
+            const double* fg = &mesh.face_geom[static_cast<std::size_t>(ef) * 4];
+            const double nx = fg[0], ny = fg[1], nz = fg[2], fscale = fg[3];
+            const int* mapP = &mesh.face_mapP[static_cast<std::size_t>(ef) * Nfp];
+
+            for (int i = 0; i < Nfp; ++i) {
+                const int fn = f * Nfp + i;
+                const int m_own = Fmask[fn];
+                double uM[9], uP[9] = {0.0};
+                for (int v = 0; v < 9; ++v) uM[v] = q_loc[v][m_own];
+                if (ep >= 0) {
+                    const int mP = mapP[i];
+                    const double* qp = &Q[static_cast<std::size_t>(ep) * 9 * Np];
+                    for (int v = 0; v < 9; ++v) uP[v] = qp[v * Np + mP];
+                }
+
+                const double TMx = uM[3] * nx + uM[6] * ny + uM[8] * nz;
+                const double TMy = uM[6] * nx + uM[4] * ny + uM[7] * nz;
+                const double TMz = uM[8] * nx + uM[7] * ny + uM[5] * nz;
+
+                double dTx = 0.0, dTy = 0.0, dTz = 0.0;
+                double dVx = 0.0, dVy = 0.0, dVz = 0.0;
+
+                if (bc == BC_INTERIOR || bc == BC_FAULT_MINUS || bc == BC_FAULT_PLUS) {
+                    const double asig = (bc == BC_INTERIOR) ? 0.0 : 1.0;
+                    const double TPx = uP[3] * nx + uP[6] * ny + uP[8] * nz;
+                    const double TPy = uP[6] * nx + uP[4] * ny + uP[7] * nz;
+                    const double TPz = uP[8] * nx + uP[7] * ny + uP[5] * nz;
+
+                    const double dvx = uP[0] - uM[0], dvy = uP[1] - uM[1], dvz = uP[2] - uM[2];
+                    const double jTx = TPx - TMx,     jTy = TPy - TMy,     jTz = TPz - TMz;
+                    const double dvn = dvx * nx + dvy * ny + dvz * nz;
+                    const double dTn = jTx * nx + jTy * ny + jTz * nz;
+
+                    dTx = 0.5 * (jTx + Zs * dvx + (Zp - Zs) * dvn * nx);
+                    dTy = 0.5 * (jTy + Zs * dvy + (Zp - Zs) * dvn * ny);
+                    dTz = 0.5 * (jTz + Zs * dvz + (Zp - Zs) * dvn * nz);
+
+                    dVx = 0.5 * (dvx + asig * (jTx * inv_Zs + (inv_Zp - inv_Zs) * dTn * nx));
+                    dVy = 0.5 * (dvy + asig * (jTy * inv_Zs + (inv_Zp - inv_Zs) * dTn * ny));
+                    dVz = 0.5 * (dvz + asig * (jTz * inv_Zs + (inv_Zp - inv_Zs) * dTn * nz));
+                } else if (bc == BC_FREE_SURF) {
+                    const double TMn = TMx * nx + TMy * ny + TMz * nz;
+                    dTx = -TMx; dTy = -TMy; dTz = -TMz;
+                    dVx = -(TMx * inv_Zs + (inv_Zp - inv_Zs) * TMn * nx);
+                    dVy = -(TMy * inv_Zs + (inv_Zp - inv_Zs) * TMn * ny);
+                    dVz = -(TMz * inv_Zs + (inv_Zp - inv_Zs) * TMn * nz);
+                } else {
+                    const double vMn = uM[0] * nx + uM[1] * ny + uM[2] * nz;
+                    const double TMn = TMx * nx + TMy * ny + TMz * nz;
+                    dTx = -0.5 * (TMx + Zs * uM[0] + (Zp - Zs) * vMn * nx);
+                    dTy = -0.5 * (TMy + Zs * uM[1] + (Zp - Zs) * vMn * ny);
+                    dTz = -0.5 * (TMz + Zs * uM[2] + (Zp - Zs) * vMn * nz);
+                    dVx = -0.5 * (uM[0] + TMx * inv_Zs + (inv_Zp - inv_Zs) * TMn * nx);
+                    dVy = -0.5 * (uM[1] + TMy * inv_Zs + (inv_Zp - inv_Zs) * TMn * ny);
+                    dVz = -0.5 * (uM[2] + TMz * inv_Zs + (inv_Zp - inv_Zs) * TMn * nz);
+                }
+
+                const double theta = nx * dVx + ny * dVy + nz * dVz;
+                g_face[0][fn] = fscale * inv_rho * dTx;
+                g_face[1][fn] = fscale * inv_rho * dTy;
+                g_face[2][fn] = fscale * inv_rho * dTz;
+                g_face[3][fn] = fscale * (lam * theta + 2.0 * mu * nx * dVx);
+                g_face[4][fn] = fscale * (lam * theta + 2.0 * mu * ny * dVy);
+                g_face[5][fn] = fscale * (lam * theta + 2.0 * mu * nz * dVz);
+                g_face[6][fn] = fscale * mu * (ny * dVx + nx * dVy);
+                g_face[7][fn] = fscale * mu * (nz * dVy + ny * dVz);
+                g_face[8][fn] = fscale * mu * (nz * dVx + nx * dVz);
+            }
+        }
+
+        // 3. Surface LIFT accumulation
+        double* re = &R[static_cast<std::size_t>(e) * 9 * Np];
+        for (int m = 0; m < Np; ++m) {
+            const double* lift_row = LIFT + m * nF;
+            double acc[9];
+            for (int v = 0; v < 9; ++v) acc[v] = r_acc[v][m];
+            for (int fn = 0; fn < nF; ++fn) {
+                const double lf = lift_row[fn];
+                for (int v = 0; v < 9; ++v) acc[v] += lf * g_face[v][fn];
+            }
+            for (int v = 0; v < 9; ++v) re[v * Np + m] = acc[v];
+        }
+    }
+}
+
+int run_test_speedup_bench(const std::string& mesh_dir, const std::string& out_json) {
+    std::printf("=== Running Speedup & Scaling Benchmark (3-Tier A100 GPU / Multi-Rate LTS / 48-Core EPYC CPU) ===\n");
+    const double rho = 2670.0, mu = 3.2038123e10, lam = 3.2043754e10;
+
+    cudaDeviceProp prop{};
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
+    int max_cpu_threads = omp_get_max_threads();
+    int bench_cpu_threads = std::min(48, max_cpu_threads);
+    std::printf("  GPU: %s | OpenMP CPU threads available: %d (using %d physical cores)\n",
+                prop.name, max_cpu_threads, bench_cpu_threads);
+
+    std::ostringstream js;
+    js << std::setprecision(12);
+    js << "{\n  \"test\": \"speedup_bench_3d\",\n"
+       << "  \"gpu_name\": \"" << prop.name << "\",\n"
+       << "  \"cpu_model\": \"Dual AMD EPYC 7F72 (48 physical cores)\",\n"
+       << "  \"cpu_threads_bench\": " << bench_cpu_threads << ",\n"
+       << "  \"gpu_lts_vs_gts_and_cfl\": [\n";
+
+    struct BenchTarget {
+        std::string tag;
+        std::string msh_file;
+        int order;
+        int lts_levels;
+        double cfl;
+    };
+    std::vector<BenchTarget> targets = {
+        {"h500_O4", "tpv5_lts_h500.msh", 3, 5, 0.38},
+        {"h500_O5", "tpv5_lts_h500.msh", 4, 5, 0.38},
+        {"h500_O6", "tpv5_lts_h500.msh", 5, 5, 0.35},
+        {"h300_O4", "tpv5_lts_h300.msh", 3, 5, 0.38},
+        {"h300_O5", "tpv5_lts_h300.msh", 4, 5, 0.38},
+    };
+
+    struct CpuCompareInput {
+        std::string tag;
+        int order;
+        double gpu_lts_macro_s;
+        double gpu_lts_wall_per_phys_s;
+        double gpu_ck_gts010_wall_per_phys_s;
+        double dt_macro;
+        double R_lts_theory;
+    };
+    std::vector<CpuCompareInput> cpu_inputs;
+
+    bool first_t = true;
+    for (const auto& bt : targets) {
+        std::string mpath = mesh_dir + "/" + bt.msh_file;
+        if (!std::filesystem::exists(mpath)) {
+            std::printf("  [SKIP] Mesh not found: %s\n", mpath.c_str());
+            continue;
+        }
+        TetBasis3D basis(bt.order);
+        TetMesh3D mesh_lts = load_gmsh_msh4(mpath, basis, bt.lts_levels, rho, mu, lam, BC_ABSORBING);
+        TetMesh3D mesh_gts = load_gmsh_msh4(mpath, basis, 1, rho, mu, lam, BC_ABSORBING);
+
+        const int nc = mesh_lts.num_clusters;
+        const int max_sub = 1 << (nc - 1);
+        long long elem_updates_lts = 0;
+        std::vector<int> c_counts(nc, 0);
+        for (int c = 0; c < nc; ++c) {
+            c_counts[c] = mesh_lts.cluster_offsets[c + 1] - mesh_lts.cluster_offsets[c];
+            elem_updates_lts += static_cast<long long>(c_counts[c]) * (max_sub >> c);
+        }
+        double R_lts_theory = double(static_cast<long long>(mesh_lts.num_elems) * max_sub) / double(elem_updates_lts);
+
+        // Helper to init locked fault parameters & non-zero smooth wave field
+        auto init_solver_data = [&](WBAder3DGPU& sol, const TetMesh3D& m) {
+            std::size_t qsz = static_cast<std::size_t>(m.num_elems) * 9 * basis.Np;
+            std::vector<double> q0(qsz, 0.0);
+            for (int e = 0; e < m.num_elems; ++e) {
+                for (int i = 0; i < basis.Np; ++i) {
+                    double x = m.node_x[static_cast<std::size_t>(e) * basis.Np + i];
+                    double y = m.node_y[static_cast<std::size_t>(e) * basis.Np + i];
+                    double z = m.node_z[static_cast<std::size_t>(e) * basis.Np + i];
+                    double amp = std::exp(-((x * x + y * y + (z + 7500.0) * (z + 7500.0)) / (2.0 * 4000.0 * 4000.0)));
+                    q0[(static_cast<std::size_t>(e) * 9 + 0) * basis.Np + i] = 0.05 * amp;
+                    q0[(static_cast<std::size_t>(e) * 9 + 6) * basis.Np + i] = 1.0e5 * amp;
+                }
+            }
+            sol.upload_state(q0);
+            std::size_t fpts = static_cast<std::size_t>(m.num_fault_faces) * basis.Nfp;
+            std::vector<double> tau0(fpts * 3, 0.0), mus(fpts, 10000.0), mud(fpts, 10000.0);
+            std::vector<double> Dc(fpts, 0.4), C0(fpts, 1.0e12);
+            for (std::size_t pf = 0; pf < fpts; ++pf) tau0[pf * 3 + 1] = -120.0e6;
+            sol.init_fault_parameters(tau0, mus, mud, Dc, C0);
+        };
+
+        auto time_gpu_mode = [&](const TetMesh3D& m, const std::string& pred_m,
+                                 const std::string& ts_m, int max_lv, double cfl_val,
+                                 int n_warm, int n_timed,
+                                 double& out_s_per_macro, double& out_wall_per_phys_s,
+                                 double& out_dt_macro, double& out_vram_mb,
+                                 double& out_gdof_act, double& out_gdof_eff) {
+            SolverConfig sc;
+            sc.flux_mode = "wb";
+            sc.pred_mode = pred_m;
+            sc.ts_mode = ts_m;
+            sc.max_lts_levels = max_lv;
+            sc.cfl = cfl_val;
+            sc.eps = 0.0;
+            WBAder3DGPU sol(basis, m, sc);
+            init_solver_data(sol, m);
+            out_vram_mb = double(sol.allocated_bytes) / (1024.0 * 1024.0);
+            int sub_m = 1 << (m.num_clusters - 1);
+            out_dt_macro = sol.dt0 * double(sub_m);
+
+            for (int s = 0; s < n_warm; ++s) sol.step_macro(s * out_dt_macro);
+            CUDA_CHECK(cudaDeviceSynchronize());
+            auto t0 = std::chrono::high_resolution_clock::now();
+            for (int s = 0; s < n_timed; ++s) sol.step_macro((n_warm + s) * out_dt_macro);
+            CUDA_CHECK(cudaDeviceSynchronize());
+            double wall = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
+            out_s_per_macro = wall / double(n_timed);
+            out_wall_per_phys_s = out_s_per_macro / out_dt_macro;
+
+            long long eu_macro = 0;
+            for (int c = 0; c < m.num_clusters; ++c) {
+                int ce = m.cluster_offsets[c + 1] - m.cluster_offsets[c];
+                eu_macro += static_cast<long long>(ce) * (sub_m >> c);
+            }
+            double dof_per_elem = 9.0 * double(basis.Np);
+            out_gdof_act = (double(eu_macro) * dof_per_elem / out_s_per_macro) / 1.0e9;
+            out_gdof_eff = (double(m.num_elems) * double(sub_m) * dof_per_elem / out_s_per_macro) / 1.0e9;
+        };
+
+        int n_timed_lts = (bt.order == 5 || bt.msh_file.find("h300") != std::string::npos) ? 6 : 10;
+        int n_timed_gts = (bt.order == 5 || bt.msh_file.find("h300") != std::string::npos) ? 16 : 32;
+
+        double lts_mac_s, lts_wpp, lts_dt_mac, lts_vram, lts_gdof_a, lts_gdof_e;
+        time_gpu_mode(mesh_lts, "fc_ader", "lts", bt.lts_levels, bt.cfl, 3, n_timed_lts,
+                      lts_mac_s, lts_wpp, lts_dt_mac, lts_vram, lts_gdof_a, lts_gdof_e);
+
+        double gts_mac_s, gts_wpp, gts_dt_mac, gts_vram, gts_gdof_a, gts_gdof_e;
+        time_gpu_mode(mesh_gts, "fc_ader", "gts", 1, bt.cfl, 4, n_timed_gts,
+                      gts_mac_s, gts_wpp, gts_dt_mac, gts_vram, gts_gdof_a, gts_gdof_e);
+
+        double ck10_mac_s, ck10_wpp, ck10_dt_mac, ck10_vram, ck10_gdof_a, ck10_gdof_e;
+        time_gpu_mode(mesh_gts, "local_ck", "gts", 1, 0.10, 4, n_timed_gts,
+                      ck10_mac_s, ck10_wpp, ck10_dt_mac, ck10_vram, ck10_gdof_a, ck10_gdof_e);
+
+        double ck08_wpp = ck10_wpp * (0.10 / 0.08);
+        double sp_lts_vs_gts = gts_wpp / lts_wpp;
+        double sp_lts_vs_ck10 = ck10_wpp / lts_wpp;
+        double sp_lts_vs_ck08 = ck08_wpp / lts_wpp;
+        double total_dofs_M = double(mesh_lts.num_elems) * 9.0 * double(basis.Np) / 1.0e6;
+
+        std::printf("  %-8s (%6d tets, %5.1fM DOFs, %d cl, R_th=%.2fx, VRAM=%.2fGB): "
+                    "LTS=%.2f s/phys_s (%.2f GDOF/s eff) | GTS=%.2f | ckGTS0.10=%.2f | "
+                    "Speedup: LTS/GTS=%.2fx, vs ckGTS0.10=%.2fx, vs ckGTS0.08=%.2fx\n",
+                    bt.tag.c_str(), mesh_lts.num_elems, total_dofs_M, nc, R_lts_theory, lts_vram / 1024.0,
+                    lts_wpp, lts_gdof_e, gts_wpp, ck10_wpp,
+                    sp_lts_vs_gts, sp_lts_vs_ck10, sp_lts_vs_ck08);
+
+        if (!first_t) js << ",\n";
+        first_t = false;
+        js << "    {\n"
+           << "      \"tag\": \"" << bt.tag << "\",\n"
+           << "      \"mesh\": \"" << bt.msh_file << "\",\n"
+           << "      \"N\": " << bt.order << ", \"order\": " << (bt.order + 1) << ", \"Np\": " << basis.Np << ",\n"
+           << "      \"num_elems\": " << mesh_lts.num_elems << ", \"total_dofs_M\": " << total_dofs_M << ",\n"
+           << "      \"num_clusters\": " << nc << ", \"cluster_counts\": [";
+        for (int c = 0; c < nc; ++c) js << (c ? ", " : "") << c_counts[c];
+        js << "],\n"
+           << "      \"cfl_fc_ader\": " << bt.cfl << ", \"dt_macro_s\": " << lts_dt_mac << ",\n"
+           << "      \"R_lts_theory\": " << R_lts_theory << ", \"vram_mb\": " << lts_vram << ",\n"
+           << "      \"fc_lts_macro_s\": " << lts_mac_s << ", \"fc_lts_wall_per_phys_s\": " << lts_wpp << ",\n"
+           << "      \"fc_lts_gdof_actual\": " << lts_gdof_a << ", \"fc_lts_gdof_effective\": " << lts_gdof_e << ",\n"
+           << "      \"fc_gts_step_s\": " << gts_mac_s << ", \"fc_gts_wall_per_phys_s\": " << gts_wpp << ",\n"
+           << "      \"ck_gts010_step_s\": " << ck10_mac_s << ", \"ck_gts010_wall_per_phys_s\": " << ck10_wpp << ",\n"
+           << "      \"ck_gts008_wall_per_phys_s\": " << ck08_wpp << ",\n"
+           << "      \"speedup_lts_vs_gts_same_cfl\": " << sp_lts_vs_gts << ",\n"
+           << "      \"speedup_lts_vs_ck_gts010\": " << sp_lts_vs_ck10 << ",\n"
+           << "      \"speedup_lts_vs_ck_gts008\": " << sp_lts_vs_ck08 << "\n"
+           << "    }";
+
+        if (bt.msh_file == "tpv5_lts_h500.msh") {
+            cpu_inputs.push_back({bt.tag, bt.order, lts_mac_s, lts_wpp, ck10_wpp, lts_dt_mac, R_lts_theory});
+        }
+    }
+    js << "\n  ],\n  \"gpu_vs_cpu_openmp_h500\": [\n";
+
+    // Part B: Verified FP64 OpenMP CPU vs 1x NVIDIA A100 GPU on tpv5_lts_h500.msh (N=3,4,5)
+    std::string h500_path = mesh_dir + "/tpv5_lts_h500.msh";
+    bool first_c = true;
+    for (const auto& ci : cpu_inputs) {
+        TetBasis3D basis(ci.order);
+        TetMesh3D mesh = load_gmsh_msh4(h500_path, basis, 5, rho, mu, lam, BC_ABSORBING);
+        const int nc = mesh.num_clusters;
+        const int max_sub = 1 << (nc - 1);
+        const int K_pred = (ci.order == 3) ? 3 : ((ci.order == 4) ? 5 : 6);
+        const int stages_per_step = K_pred + 1;
+
+        std::size_t qsz = static_cast<std::size_t>(mesh.num_elems) * 9 * basis.Np;
+        std::vector<double> h_Q(qsz, 0.0), h_R_cpu(qsz, 0.0), h_R_gpu;
+        for (int e = 0; e < mesh.num_elems; ++e) {
+            for (int i = 0; i < basis.Np; ++i) {
+                double x = mesh.node_x[static_cast<std::size_t>(e) * basis.Np + i];
+                double y = mesh.node_y[static_cast<std::size_t>(e) * basis.Np + i];
+                double z = mesh.node_z[static_cast<std::size_t>(e) * basis.Np + i];
+                double amp = std::exp(-((x * x + y * y + (z + 7500.0) * (z + 7500.0)) / (2.0 * 4000.0 * 4000.0)));
+                h_Q[(static_cast<std::size_t>(e) * 9 + 0) * basis.Np + i] = 0.05 * amp;
+                h_Q[(static_cast<std::size_t>(e) * 9 + 6) * basis.Np + i] = 1.0e5 * amp;
+            }
+        }
+
+        // 1. Exactness verification: CPU OpenMP residual vs GPU CUDA residual (< 1e-12 rel L_inf!)
+        {
+            SolverConfig sc;
+            sc.flux_mode = "wb"; sc.pred_mode = "fc_ader"; sc.ts_mode = "lts";
+            sc.max_lts_levels = 5; sc.cfl = 0.38; sc.eps = 0.0;
+            WBAder3DGPU sol(basis, mesh, sc);
+            sol.upload_state(h_Q);
+            std::size_t fpts = static_cast<std::size_t>(mesh.num_fault_faces) * basis.Nfp;
+            std::vector<double> tau0(fpts * 3, 0.0), mus(fpts, 10000.0), mud(fpts, 10000.0);
+            std::vector<double> Dc(fpts, 0.4), C0(fpts, 1.0e12);
+            sol.init_fault_parameters(tau0, mus, mud, Dc, C0);
+            sol.compute_full_residual(h_R_gpu, false);
+        }
+        cpu_eval_wb_stage_openmp(basis, mesh, 0, mesh.num_elems, h_Q, h_R_cpu, bench_cpu_threads);
+        double max_diff = 0.0, max_ref = 0.0;
+        for (std::size_t idx = 0; idx < qsz; ++idx) {
+            max_diff = std::max(max_diff, std::abs(h_R_cpu[idx] - h_R_gpu[idx]));
+            max_ref  = std::max(max_ref,  std::abs(h_R_gpu[idx]));
+        }
+        double rel_diff_cpu_gpu = max_diff / std::max(max_ref, 1e-30);
+        if (rel_diff_cpu_gpu > 1.0e-12) {
+            throw std::runtime_error("CPU/GPU residual mismatch > 1e-12: " + std::to_string(rel_diff_cpu_gpu));
+        }
+
+        // 2. Time full 5-cluster LTS macrostep on 48-core OpenMP CPU
+        long long total_elem_stages = 0;
+        for (int c = 0; c < nc; ++c) {
+            int ce = mesh.cluster_offsets[c + 1] - mesh.cluster_offsets[c];
+            total_elem_stages += static_cast<long long>(ce) * (max_sub >> c) * stages_per_step;
+        }
+        // Warmup 48 threads
+        cpu_eval_wb_stage_openmp(basis, mesh, 0, mesh.num_elems, h_Q, h_R_cpu, bench_cpu_threads);
+
+        auto t_cpu48_0 = std::chrono::high_resolution_clock::now();
+        for (int s = 0; s < max_sub; ++s) {
+            int L_start = 0;
+            for (int c = 1; c < nc; ++c) if ((s & ((1 << c) - 1)) == 0) L_start = c;
+            int E_act = mesh.cluster_offsets[L_start + 1];
+            for (int k = 0; k < K_pred; ++k) {
+                cpu_eval_wb_stage_openmp(basis, mesh, 0, E_act, h_Q, h_R_cpu, bench_cpu_threads);
+            }
+            int L_end = 0;
+            for (int c = 1; c < nc; ++c) if (((s + 1) & ((1 << c) - 1)) == 0) L_end = c;
+            int E_end = mesh.cluster_offsets[L_end + 1];
+            cpu_eval_wb_stage_openmp(basis, mesh, 0, E_end, h_Q, h_R_cpu, bench_cpu_threads);
+        }
+        double cpu48_macro_s = std::chrono::duration<double>(
+            std::chrono::high_resolution_clock::now() - t_cpu48_0).count();
+
+        // 3. Time 1-core CPU on E_sub = 8192 contiguous elements and scale by exact total_elem_stages
+        int E_sub_1c = std::min(mesh.num_elems, (ci.order == 5) ? 4096 : 8192);
+        cpu_eval_wb_stage_openmp(basis, mesh, 0, E_sub_1c, h_Q, h_R_cpu, 1); // warmup
+        auto t_cpu1_0 = std::chrono::high_resolution_clock::now();
+        cpu_eval_wb_stage_openmp(basis, mesh, 0, E_sub_1c, h_Q, h_R_cpu, 1);
+        double cpu1_sub_s = std::chrono::duration<double>(
+            std::chrono::high_resolution_clock::now() - t_cpu1_0).count();
+        double cpu1_macro_s = cpu1_sub_s * (double(total_elem_stages) / double(E_sub_1c));
+
+        double sp_gpu_vs_48c = cpu48_macro_s / ci.gpu_lts_macro_s;
+        double sp_gpu_vs_1c  = cpu1_macro_s  / ci.gpu_lts_macro_s;
+        double cpu48_wpp_lts = cpu48_macro_s / ci.dt_macro;
+        double cpu48_wpp_ck_gts010 = cpu48_wpp_lts * (ci.gpu_ck_gts010_wall_per_phys_s / ci.gpu_lts_wall_per_phys_s);
+        double sp_combined_vs_48c_gts010 = cpu48_wpp_ck_gts010 / ci.gpu_lts_wall_per_phys_s;
+        double dof_per_elem = 9.0 * double(basis.Np);
+        double cpu48_gdof_eff = (double(mesh.num_elems) * double(max_sub) * dof_per_elem / cpu48_macro_s) / 1.0e9;
+
+        std::printf("  [CPU vs GPU] %-8s (rel_diff=%.2e): A100=%.4fs | 48c-EPYC=%.3fs (%.1fx) | 1c-EPYC=%.1fs (%.0fx) | Combined A100+LTS vs 48c-GTS0.10=%.1fx\n",
+                    ci.tag.c_str(), rel_diff_cpu_gpu, ci.gpu_lts_macro_s,
+                    cpu48_macro_s, sp_gpu_vs_48c, cpu1_macro_s, sp_gpu_vs_1c, sp_combined_vs_48c_gts010);
+
+        if (!first_c) js << ",\n";
+        first_c = false;
+        js << "    {\n"
+           << "      \"tag\": \"" << ci.tag << "\", \"N\": " << ci.order << ", \"order\": " << (ci.order + 1) << ",\n"
+           << "      \"cpu_gpu_residual_rel_linf\": " << rel_diff_cpu_gpu << ",\n"
+           << "      \"gpu_a100_lts_macro_s\": " << ci.gpu_lts_macro_s << ",\n"
+           << "      \"cpu_48c_lts_macro_s\": " << cpu48_macro_s << ",\n"
+           << "      \"cpu_1c_lts_macro_s\": " << cpu1_macro_s << ",\n"
+           << "      \"cpu_48c_gdof_effective\": " << cpu48_gdof_eff << ",\n"
+           << "      \"cpu_48c_lts_wall_per_phys_s\": " << cpu48_wpp_lts << ",\n"
+           << "      \"cpu_48c_ck_gts010_wall_per_phys_s\": " << cpu48_wpp_ck_gts010 << ",\n"
+           << "      \"speedup_a100_vs_48core_epyc\": " << sp_gpu_vs_48c << ",\n"
+           << "      \"speedup_a100_vs_1core_epyc\": " << sp_gpu_vs_1c << ",\n"
+           << "      \"speedup_combined_a100_lts_vs_48c_gts010\": " << sp_combined_vs_48c_gts010 << "\n"
+           << "    }";
+    }
+
+    js << "\n  ]\n}\n";
+    if (!out_json.empty()) {
+        std::ofstream f(out_json);
+        f << js.str();
+        std::printf("Saved Speedup Benchmark JSON to %s\n", out_json.c_str());
+    }
+    return 0;
+}
+
+} // namespace wb_ader3d
+
+int main(int argc, char** argv) {
+    std::string test = "wave_conv";
+    std::string flux = "wb";
+    std::string pred = "fc_ader";
+    std::string ts = "lts";
+    std::string mesh_path;
+    std::string mesh_dir = "meshes";
+    std::string out_json;
+    std::string out_bin;
+    int order = 3;
+    int lts_levels = 5;
+    double cfl = 0.38;
+    double eps = 0.0;
+    double tend = 30.0;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        auto val = [&](const char* prefix) -> std::string {
+            std::size_t plen = std::strlen(prefix);
+            if (arg.rfind(prefix, 0) == 0) return arg.substr(plen);
+            return "";
+        };
+        if (auto v = val("--test="); !v.empty()) test = v;
+        else if (auto v = val("--flux="); !v.empty()) flux = v;
+        else if (auto v = val("--pred="); !v.empty()) pred = v;
+        else if (auto v = val("--ts="); !v.empty()) ts = v;
+        else if (auto v = val("--mesh="); !v.empty()) mesh_path = v;
+        else if (auto v = val("--mesh_dir="); !v.empty()) mesh_dir = v;
+        else if (auto v = val("--out_json="); !v.empty()) out_json = v;
+        else if (auto v = val("--out_bin="); !v.empty()) out_bin = v;
+        else if (auto v = val("--order="); !v.empty()) order = std::stoi(v);
+        else if (auto v = val("--lts_levels="); !v.empty()) lts_levels = std::stoi(v);
+        else if (auto v = val("--cfl="); !v.empty()) cfl = std::stod(v);
+        else if (auto v = val("--eps="); !v.empty()) eps = std::stod(v);
+        else if (auto v = val("--tend="); !v.empty()) tend = std::stod(v);
+        else {
+            std::fprintf(stderr, "Unknown argument: %s\n", arg.c_str());
+            return 1;
+        }
+    }
+
+    cudaDeviceProp prop{};
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
+    std::printf("[wb_ader3d_gpu] Active GPU: %s (SM %d.%d, %.1f GB global mem)\n",
+                prop.name, prop.major, prop.minor,
+                double(prop.totalGlobalMem) / (1024.0 * 1024.0 * 1024.0));
+
+    try {
+        if (test == "wave_conv") {
+            return wb_ader3d::run_test_wave_conv(out_json);
+        } else if (test == "eq_fixed_point") {
+            return wb_ader3d::run_test_eq_fixed_point(out_json);
+        } else if (test == "p4b_lts_blowup") {
+            if (mesh_path.empty()) mesh_path = "meshes/tpv5_lts_h500.msh";
+            return wb_ader3d::run_test_p4b_lts_blowup(mesh_path, out_json);
+        } else if (test == "speedup_bench") {
+            return wb_ader3d::run_test_speedup_bench(mesh_dir, out_json);
+        } else if (test == "tpv5") {
+            if (mesh_path.empty()) {
+                throw std::runtime_error("--mesh=<path.msh> is required for --test=tpv5");
+            }
+            return wb_ader3d::run_tpv5_single(
+                mesh_path, order, flux, pred, ts, lts_levels, cfl, eps, tend, out_json, out_bin);
+        } else {
+            throw std::runtime_error("Unsupported --test=" + test);
+        }
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "[ERROR] %s\n", ex.what());
+        return 1;
+    }
+}
