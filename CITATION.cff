@@ -7,9 +7,9 @@ authors:
     given-names: Haiqing
     affiliation: "Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China"
     orcid: "https://orcid.org/0009-0008-2800-3541"
-version: "1.4.1-preprint"
+version: "1.5.0-preprint"
 date-released: "2026-11-29"
-doi: "10.5281/zenodo.24653350"
+doi: "10.5281/zenodo.24651989"
 license: "GPL-3.0-only"
 repository-code: "https://github.com/Haiqing-Fang/wb_ader_dg"
 url: "https://haiqing-fang.github.io/wb_ader_dg/"

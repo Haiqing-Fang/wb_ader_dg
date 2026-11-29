@@ -135,7 +135,7 @@ $$
 \frac{d}{dy}\bigl|P_M^{\text{Tay}}(iy)\bigr|^2 = 2\operatorname{Re}\!\left(i P_M^{\text{Tay}}(-iy)\left[P_M^{\text{Tay}}(iy) - \frac{(iy)^M}{M!}\right]\right) = +2\operatorname{Im}\!\left(\frac{(iy)^M}{M!} P_M^{\text{Tay}}(-iy)\right).
 \tag{4.2}
 $$
-Since $P_M^{\text{Tay}}(-iy) = e^{-iy} + O(y^{M+1})$ and $(iy)^M e^{-iy} = i^M y^M (1 - iy + O(y^2))$, integrating from $0$ to $y$ proves the **exact $M \pmod 4$ dichotomy**:
+Since $P_M^{\text{Tay}}(-iy) = e^{-iy} + O(y^{M+1})$ and $(iy)^M e^{-iy} = i^M y^M (1 - iy + O(y^2))$, integrating from $0$ to $y$ recovers the classical $M \pmod 4$ imaginary-axis stability pattern of truncated Taylor / explicit Runge–Kutta stability polynomials (Hairer, Nørsett & Wanner, 1993; Hairer & Wanner, 1996; Kinnmark & Gray, 1984a,b):
 - If $M$ is **odd** ($M = 2q + 1$), $i^M = (-1)^q i$, so $\operatorname{Im}(i^M y^M \cdot 1) = (-1)^q y^M$:
   $$
   \bigl|P_{2q+1}^{\text{Tay}}(iy)\bigr|^2 = 1 + \frac{2(-1)^q}{(2q+2)!}\, y^{2q+2} + O(y^{2q+4}).
@@ -146,11 +146,11 @@ Since $P_M^{\text{Tay}}(-iy) = e^{-iy} + O(y^{M+1})$ and $(iy)^M e^{-iy} = i^M y
   - $M = 7$ ($q=3$, **7-stage**): $|P_7^{\text{Tay}}(iy)|^2 = 1 - \frac{y^8}{20160} + O(y^{10}) \le 1$ for $|y| \le 1.7644$ (**STABLE**).
 - If $M$ is **even** ($M = 2q$), $i^M = (-1)^q$, so the $y^M$ term is real and the leading imaginary contribution comes at order $y^{M+1}$:
   - $M = 4$ ($N=3$, **Order 4**): $|P_4^{\text{Tay}}(iy)|^2 = 1 - \frac{y^6}{72} + \frac{y^8}{576} \le 1$ for $|y| \le 2\sqrt{2} \approx 2.8284$ (**STABLE**!).
-  - $M = 6$ ($N=5$, **SeisSol Order 6**):
+  - $M = 6$ ($N=5$, **Order 6**):
     $$
     \bigl|P_6^{\text{Tay}}(iy)\bigr|^2 = 1 + \frac{y^8}{2880} - \frac{y^{10}}{21600} + \frac{y^{12}}{518400} = 1 + \frac{y^8\bigl((y^2 - 12)^2 + 36\bigr)}{518400} > 1 \quad \forall\, y \in \mathbb{R}\setminus\{0\}
     $$
-    (**UNSTABLE FOR ALL NONZERO $y$**—explaining both the SeisSol PR `#1530` Order-6 shear-centered blowup and the low-$kh$ Bloch growth $+6.4\times 10^{-8}\dots +2.5\times 10^{-5}$ of 6th-order upwind ADER-DG where upwind $(kh)^{12}$ dissipation is weaker than $+y^8/5760$!).
+    (**UNSTABLE FOR ALL NONZERO $y$** for any polynomial-in-$\Delta t L$ full-operator Taylor predictor!). *Note on element-local CK (`SeisSol PR #1530`) and explicit RKDG*: the element-local CK amplification operator is NOT a polynomial in $\Delta t L$ (and `wb + local_ck` is unstable even at Orders 3–4), so we do not claim this polynomial property explains element-local CK experiments. Conversely, for linear autonomous problems (locked faults), one `FC-WB-ADER` step equals $P_M(\Delta t L)$—the exact stability polynomial of explicit Runge–Kutta DG (Cockburn & Shu, 2001), which therefore also preserves static equilibria; `FC-WB-ADER-LTS` distinguishes itself via its continuous-in-time multi-rate LTS cluster coupling (Theorem 1) and active nonlinear fault treatment (Theorem 3).
   - $M = 8$: $|P_8^{\text{Tay}}(iy)|^2 = 1 - \frac{y^{10}}{201600} + O(y^{12}) \le 1$ for $|y| \le 3.3951$ (**STABLE**).
 
 ### 4.2 Theorem 2: Exact 1-Extra-Stage Stabilized Predictor Weights for $N = 3, 4, 5$
@@ -315,5 +315,5 @@ For any smooth constitutive DAE $\tau_{\mathrm{lock}}(q) - \eta_{\mathrm{rad}} V
 ### 8.3 Full 30 s 3D SCEC TPV5 Validation against Completed `GTS CFL=0.10` Reference (`tpv5_3d_gts010_comparison_summary.json`)
 Comparing 5-cluster `FC-WB-ADER-LTS` (`429.40 s` = `7.16 min`) directly against the completed full-30 s `wb + local_ck` GTS `CFL = 0.10` reference (`3,010.87 s` = `50.18 min`, `269,144` global steps) across all `41,837` active fault nodes (`544.50 km²` split fault):
 - **Measured 30 s wall-clock speedup**: **`7.012×`** (`3,010.87 s` $\to$ `429.40 s`).
-- **Pointwise final-slip accuracy**: `FC-WB-ADER-LTS` RMS error **`8.16e-5 m`** (`0.0022%` rel. $L^2$) vs. `upwind + local_ck` **`0.655 m`** (`17.85%` rel. $L^2$, **`8,028×` worse**!).
-- **Quadrature-integrated seismic moment $M_0$**: `GTS C=0.10` = `4.92121e19 N·m`, `FC-WB-ADER-LTS` = `4.92113e19 N·m` (**`0.0016%` difference**, exact `0.0 m³` late potency), `upwind + local_ck` = `5.12812e19 N·m` (**`+4.20%` inflation**, `9.312e4 m³` spurious late potency over `20–30 s`).
+- **Pointwise final-slip comparison vs. the same-flux WB GTS reference**: `FC-WB-ADER-LTS` RMS difference **`8.16e-5 m`** (`0.0022%` rel. $L^2$, measuring temporal discretization error under 5-cluster LTS at `CFL = 0.38`, whereas `wb + local_ck` diverges at `2.54 s`); `upwind + local_ck` differs from the WB reference by **`0.655 m`** (`17.85%` rel. $L^2$, reflecting mainly the difference in interior-face flux, not an upwind temporal error).
+- **Quadrature-integrated seismic moment $M_0$**: `GTS C=0.10` (WB) = `4.92121e19 N·m`, `FC-WB-ADER-LTS` = `4.92113e19 N·m` (**`0.0016%` difference**, exact `0.0 m³` late potency, matching the WB reference), `upwind + local_ck` = `5.12812e19 N·m` (**`+4.20%` relative to WB reference**, `9.312e4 m³` late potency over `20–30 s`).

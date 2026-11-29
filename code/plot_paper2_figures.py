@@ -132,7 +132,7 @@ def make_fig1():
     ax2.set_ylim(-0.055, 0.042)
     ax2.set_xlabel(r"Imaginary-axis frequency $y = \Delta t\,|\mathrm{Im}(\lambda)|$")
     ax2.set_ylabel(r"Amplification excess $|P_M(iy)| - 1$")
-    ax2.set_title(r"(b) Exact $M\ \mathrm{mod}\ 4$ Imaginary-Axis Dichotomy & $\varepsilon=0$ Fix")
+    ax2.set_title(r"(b) Taylor Imaginary-Axis Stability ($M\ \mathrm{mod}\ 4$) & $\varepsilon=0$ Weights")
     ax2.legend(loc="lower left", frameon=True, framealpha=0.92, fontsize=7.5)
 
     fig.tight_layout()
@@ -778,17 +778,17 @@ def make_fig9():
                label=f"FC-WB-ADER-LTS (RMS {tpv_cmp['fc_vs_gts010']['rms_diff_m']:.2e} m)")
     ax3.axvline(tpv_cmp["fc_vs_gts010"]["rms_diff_m"], color=C_GREEN, ls=":", lw=1.1)
     ax3.axvline(tpv_cmp["upwind_vs_gts010"]["rms_diff_m"], color=C_RED, ls=":", lw=1.1)
-    ax3.annotate("8,028x smaller RMS\n(7.01x faster vs\n3,011 s GTS C=0.10)",
+    ax3.annotate("8.16e-5 m RMS vs WB-GTS\n(7.01x faster vs\n3,011 s GTS C=0.10)",
                  xy=(tpv_cmp["fc_vs_gts010"]["rms_diff_m"], 0.28),
                  xytext=(1.6e-3, 0.045),
                  arrowprops=dict(arrowstyle="->", color="#004D40", lw=1.2),
-                 fontsize=6.7, color="#004D40", fontweight="bold",
+                 fontsize=6.4, color="#004D40", fontweight="bold",
                  bbox=dict(boxstyle="round,pad=0.26", facecolor="#eefaf3", edgecolor=C_GREEN))
     ax3.set_xlim(1e-7, 20.0)
     ax3.set_ylim(2e-5, 1.3)
-    ax3.set_xlabel(r"Pointwise slip error $|D - D_{\mathrm{GTS},0.10}|$ at $30\,\mathrm{s}$ (m)")
+    ax3.set_xlabel(r"Pointwise slip difference $|D - D_{\mathrm{GTS},0.10}|$ at $30\,\mathrm{s}$ (m)")
     ax3.set_ylabel("Fraction of 41,837 active fault nodes")
-    ax3.set_title("(c) 3D TPV5 Accuracy vs 30 s GTS Reference")
+    ax3.set_title("(c) 3D TPV5 Difference vs 30 s WB-GTS Ref")
     ax3.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=6.5)
     ax3.text(0.41, 0.25,
              f"Seismic moment M0 (30 s):\n"
@@ -1217,7 +1217,7 @@ def make_fig13():
     draw_box(55.8, 3.2, 41.6, 11.4,
              "Clean-Room 2D & 3D NVIDIA A100 Verification (wb_ader3d_gpu)",
              "30 s 3D SCEC TPV5 (116k tets, 5-cl LTS): 7.16 min (7.01x vs GTS C=0.10),\n"
-             "8.16e-5 m RMS (8,028x better than upwind), 0.0 m creep, 41-45x vs 48c CPU.",
+             "8.16e-5 m RMS vs WB-GTS, 0.0 m creep (wb+CK blows up 2.54 s), 41-45x vs 48c CPU.",
              "#e6f7f1", C_GREEN, "#004D40")
 
     for y_top in (45.0, 31.0, 17.0):
@@ -1293,10 +1293,10 @@ def make_fig15():
     ax2.set_title("(b) 3D Pointwise Error Across 1,000 Fault Nodes", fontweight="bold")
     ax2.legend(loc="center left", bbox_to_anchor=(0.01, 0.45), frameon=True, framealpha=0.94, fontsize=5.8)
     ax2.text(0.03, 0.04,
-             f"3D accuracy gain vs. upwind:\n"
-             f"  Full-fault slip: {d['slip_rms_gain']:.2e}x\n"
-             f"  Barrier afterslip: {d['barrier_afterslip_rms_gain']:.2e}x",
-             transform=ax2.transAxes, fontsize=6.5, color="#004D40", fontweight="bold",
+             f"Discrepancy vs. unperturbed WB-RK3:\n"
+             f"  Full-fault: {d['rms_D_fc_vs_rk3']:.2e} (upwind: {d['rms_D_upwind_vs_rk3']:.2e})\n"
+             f"  Barrier afterslip: {d['rms_barrier_afterslip_fc_vs_rk3']:.2e} (upwind: {d['rms_barrier_afterslip_upwind_vs_rk3']:.2e})",
+             transform=ax2.transAxes, fontsize=5.8, color="#004D40", fontweight="bold",
              bbox=dict(boxstyle="round,pad=0.25", facecolor="#eefaf3", edgecolor=C_GREEN, alpha=0.95))
 
     # Panel (c): 3D Peak Slip-Rate History max|V(t)|
