@@ -1,0 +1,22 @@
+Copyright (c) 2026 Haiqing Fang, Department of Earth and Space Sciences,
+Southern University of Science and Technology (SUSTech), Shenzhen 518055, China.
+ORCID: https://orcid.org/0009-0008-2800-3541
+
+All theoretical proofs, mathematical derivations, technical documentation,
+figures, and manuscript files in `docs/` and `manuscript/` are licensed under
+the Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International
+License (CC BY-NC-ND 4.0):
+
+    https://creativecommons.org/licenses/by-nc-nd/4.0/
+
+You may share — copy and redistribute the material in any medium or format —
+for non-commercial purposes only, under the following terms:
+  - Attribution: You must give appropriate credit to Haiqing Fang (see
+    `CITATION.cff`), provide a link to the license, and indicate if any
+    formatting changes were made.
+  - NonCommercial: You may not use the material for commercial purposes.
+  - NoDerivatives: If you remix, transform, or build upon the material, you may
+    not distribute the modified material.
+
+Source code in `code/` is separately licensed under GNU General Public License
+version 3 (GPL-3.0-only); see `LICENSE`.

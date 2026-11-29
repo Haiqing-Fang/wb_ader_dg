@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.pyo
+*.o
+*.so
+*.bak*
+*.aux
+*.log
+*.out
+*.bbl
+*.blg
+*.spl
+*.synctex.gz
+wb_ader3d_gpu
+.DS_Store

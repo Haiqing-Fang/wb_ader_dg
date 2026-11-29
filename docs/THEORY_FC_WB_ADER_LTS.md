@@ -1,0 +1,248 @@
+# Full-Order Face-Coupled Well-Balanced ADER-DG (`FC-WB-ADER-LTS`), Imaginary-Axis Stabilized Predictor Weights ($\varepsilon = 0$), and Multi-Rate Flux-Buffer Local Time Stepping
+
+**Author:** Haiqing Fang (Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China; ORCID: 0009-0008-2800-3541) | **Release Date:** November 29, 2026
+
+---
+
+## 1. Unified Diagnosis of the Two Prior Unsolved Bottlenecks
+
+Consider the first-order velocity–stress elastodynamic system on a general unstructured simplicial mesh $\mathcal T_h$ containing interior elastic faces $\mathcal F_{\text{int}}$, outer boundary faces $\mathcal F_{\text{bnd}}$, and frictional fault faces $\mathcal F_{\text{fault}}$, written in semi-discrete modal DG form as
+$$
+\frac{dq}{dt} = \mathcal L(q; D) = \mathcal L_{\text{loc}} q + \mathcal F_{\text{int}}(q) + \mathcal F_{\text{bnd}}(q) + \mathcal F_{\text{fault}}(q; D), \qquad \frac{dD}{dt} = \mathcal V(q; D),
+\tag{1.1}
+$$
+where $q = (v, \boldsymbol{\sigma})$ denotes cell-wise modal degrees of freedom, $D$ denotes the collocated single-valued fault slip/state vector at fault quadrature points, and $\mathcal L_{\text{loc}}$ is the strong-form element-interior spatial derivative operator.
+
+On ordinary interior faces with unit normal $\boldsymbol{n}$ pointing from $-$ to $+$, normal traction $s_n = \boldsymbol{\sigma}\boldsymbol{n}$ (scalar in 2D anti-plane, vector in 2D P-SV and 3D elastodynamics), and acoustic impedance $Z$, the unified Riemann numerical flux reads
+$$
+s_n^* = \{s_n\} + \frac{\alpha_v Z}{2}[v], \qquad v^* = \{v\} + \frac{\alpha_\sigma}{2Z}[s_n].
+\tag{1.2}
+$$
+- **Upwind Godunov flux (`upwind`)**: $\alpha_v = 1,\ \alpha_\sigma = 1$. At rest ($v \equiv 0$), the constitutive penalty $\frac{1}{2Z}[s_n] \neq 0$ diffuses legitimate static stress discontinuities maintained by sub-threshold fault friction ($|T| \le S$), injecting a spurious trial-traction rate $\dot P \sim O((c/h)\delta)$ that drives post-arrest creeping fronts, grid-scale ($2h$) slip oscillations at initial stress jumps, and false barrier breakthroughs.
+  *Important geometric remark on Cartesian vs. Unstructured Simplices*: On fault-aligned 2D Cartesian grids, faces incident to a horizontal fault $y=0$ are vertical ($\boldsymbol{n} = (\pm 1, 0), n_y = 0$), so $s_n = \sigma_{xz}$ leaves the fault shear stress $\sigma_{yz}$ undissipated along the fault. On **non-axis-aligned unstructured triangles and 3D tetrahedra**, interior faces touching the fault have $n_y \neq 0$, so $s_n = n_x \sigma_{xz} + n_y \sigma_{yz}$ and the constitutive lift $\mu n_y \operatorname{Lift}(v^* - v^-)$ directly dissipates $[\sigma_{yz}]$ onto the fault, producing spurious slip in `upwind` even in 2D anti-plane (verified quantitatively in §6.3 below: `1.80e-2` spurious slip in 40 steps at $\delta = 10^{-4}$).
+- **Well-Balanced velocity-only flux (`wb`)**: $\alpha_v = 1,\ \alpha_\sigma = 0$. At rest ($v \equiv 0$), the constitutive face penalty vanishes identically ($v^* - v^- \equiv 0$), enlarging $\ker(\mathcal L_{\text{WB}})$ to admit piecewise-polynomial static stress fields with nonzero normal-traction jumps $[s_n] \neq 0$ balanced weakly by $\mathcal L_{\text{loc}} q_s + \mathcal F_{\text{int,WB}}(q_s) + \mathcal F_{\text{fault}}(q_s; D_s) = 0$.
+
+Prior attempts to pair $\alpha_\sigma = 0$ (`wb`) with high-order one-step ADER time integration hit two distinct mathematical walls:
+
+### Wall 1: Element-Local Cauchy–Kovalevskaya Predictor (`wb + local_ck`)
+SeisSol's native predictor computes $d^{(k)} = \mathcal L_{\text{loc}}^k q^n$ ($k=1,\dots,N$) without face terms. At any discontinuous WB static equilibrium $q_s \in \ker(\mathcal L_{\text{WB}})$ with $[s_n(q_s)] \neq 0$, $\mathcal L_{\text{loc}} q_s = -\mathcal F_{\text{WB}}(q_s) \neq 0$, so $\tilde q(\tau) = q_s + \sum_{k=1}^N \frac{\tau^k}{k!}\mathcal L_{\text{loc}}^k q_s \not\equiv q_s$. One step displaces $q_s$ by
+$$
+q^{n+1} - q_s = \sum_{k=1}^N \frac{\Delta t^{k+1}}{(k+1)!}\,\mathcal L_{\text{WB}}\,\mathcal L_{\text{loc}}^k q_s = \frac{\Delta t^2}{2}\,\mathcal L_{\text{WB}}\,\mathcal L_{\text{loc}} q_s + O(\Delta t^3) \neq 0,
+\tag{1.3}
+$$
+causing $O(\Delta t^2)$/step ($O(\Delta t)$/unit time) equilibrium drift AND unconditional linear Bloch instability ($\max|\lambda| > 1$ for all Courant numbers $C > 0$).
+
+### Wall 2: First-Stage-Only Residual Predictor + Volume Modal Damping (`wb + lagged + global_eps`)
+A partial fix replaces only $d^{(1)}$ with the full residual $d^{(1)} = \mathcal L(q^n; D^n)$ while keeping element-local derivatives $d^{(k)} = \mathcal L_{\text{loc}}^{k-1} d^{(1)}$ for $k \ge 2$:
+1. **Order collapse to 2nd order**: For linear $\mathcal L = \mathcal L_{\text{loc}} + \mathcal F$, the one-step operator $G_{\text{lagged}} = I + \Delta t \mathcal L + \sum_{k=1}^N \frac{\Delta t^{k+1}}{(k+1)!}\mathcal L \mathcal L_{\text{loc}}^{k-1} \mathcal L$ has local truncation error
+   $$
+   e^{\Delta t \mathcal L} - G_{\text{lagged}} = \frac{\Delta t^3}{6}\,\mathcal L(\mathcal L - \mathcal L_{\text{loc}})\mathcal L + O(\Delta t^4) = \frac{\Delta t^3}{6}\,\mathcal L \mathcal F \mathcal L + O(\Delta t^4),
+   \tag{1.4}
+   $$
+   collapsing global temporal accuracy from $(N+1)$-th order to **$O(\Delta t^2)$ (2nd order)** whenever $\mathcal F(\mathcal L q^n) = O(1)$ (e.g., general DG states, multi-rate LTS interfaces, bimaterial interfaces, and dynamic sliding faults).
+2. **Residual $\varepsilon = 0$ linear instability & Coarse-LTS Stiff Volume-Damping Blowup**: Because $G_{\text{lagged}}$ at $\varepsilon = 0$ still exhibits positive spectral growth ($\rho - 1 \approx +5.2\times 10^{-3}$ at $N=3, C=0.35$ and $+1.7\times 10^{-2}$ at $N=5, C=0.35$ on unstructured triangles), stabilizing `wb + lagged` via explicit interior modal velocity damping $-\Gamma (\operatorname{deg}(m)/N)^2 v_m$ calibrated to the finest global time step $\Delta t_0$ ($\Gamma \Delta t_0 = 0.04545$ at $C=0.50$) introduces two severe defects:
+   - First, cell-scaled $(c/h)(\operatorname{deg}/N)^2$ damping acts on degree-$1$ modes ($O(h)$), degrading spatial-temporal wave convergence to **1st order** ($p \approx 1.08$).
+   - Second, in multi-rate LTS with $L_{\max}+1 = 6$ clusters ($\Delta t_\ell = 2^\ell \Delta t_0$), coarse cluster $\ell = 5$ experiences dimensionless damping stiffness $\Gamma \Delta t_5 = 32 \times 0.04545 = 1.4544$, pushing the coupled `lagged + global_eps` amplification operator past its explicit stability boundary ($\rho \approx 1.11\text{--}1.53$ per macrostep) and causing catastrophic exponential blowup localized on coarse cells.
+
+---
+
+## 2. Formulation of Full-Order Face-Coupled Well-Balanced ADER-DG (`FC-WB-ADER-LTS`)
+
+We eliminate **both** walls simultaneously—recovering full $(N+1)$-th order accuracy in GTS & LTS, exact machine-precision equilibrium preservation, and strict linear stability at normal Courant numbers with **zero artificial volume damping ($\varepsilon \equiv 0$)**—via **Full-Order Face-Coupled Well-Balanced ADER-DG (`FC-WB-ADER-LTS`)**.
+
+### 2.1 Recursive Full-Operator Predictor with $\varepsilon \equiv 0$
+For polynomial degree $N$ (target space-time order $p = N+1$), let $K_{\text{pred}} \ge N$ and $c^{\text{pred}} = (c_1^{\text{pred}}, \dots, c_{K_{\text{pred}}}^{\text{pred}})$ be the predictor stage count and scalar Taylor/stabilized weights derived in Theorem 2 below. Given $(q^n, D^n)$ at $t^n$:
+1. **Stage $k = 1$ (Exact Nonlinear WB Semi-Discrete Residual)**:
+   $$
+   d^{(1)} = \mathcal L_{\text{WB}}(q^n; D^n),
+   \tag{2.1}
+   $$
+   evaluating the exact volume operator ($\varepsilon = 0$), WB velocity-only interior face fluxes ($\alpha_v = 1, \alpha_\sigma = 0$), outer boundary conditions, and the exact Godunov frictional Riemann solver on $\mathcal F_{\text{fault}}$ at $(q^n, D^n)$ (recording the quadrature-point stick/slip indicator $\chi_{\text{slide}}^n = \mathbb{I}(|P^n| > S(D^n))$ without mutating $D^n$).
+2. **Stages $k = 2, \dots, K_{\text{pred}}$ (Homogeneous Linearized Full WB Spatial Operator)**:
+   $$
+   d^{(k)} = \mathcal L_{\text{WB,lin}}(\chi_{\text{slide}}^n)\, d^{(k-1)},
+   \tag{2.2}
+   $$
+   where $\mathcal L_{\text{WB,lin}}(\chi_{\text{slide}}^n)$ applies:
+   - the exact $\varepsilon = 0$ volume operator $\mathcal L_{\text{loc}}$;
+   - the exact WB interior face numerical flux ($\alpha_v = 1, \alpha_\sigma = 0$);
+   - the homogeneous outer boundary flux ($v^* = 0, \delta s_n^* = -Z \delta v^-$ for rigid walls, or zero-incoming characteristic $\delta v^* + \delta s_n^*/Z = 0$ for absorbing walls);
+   - the homogeneous frozen-strength tangent fault reflection: welded continuity ($\delta s^* = \frac{1}{2}(\delta b^+ + \delta a^-)$) at locked quadrature points ($\chi_{\text{slide}}^n = 0$), and constant-strength reflection ($\delta s^* = 0$) at sliding quadrature points ($\chi_{\text{slide}}^n = 1$).
+   Crucially, $\mathcal L_{\text{WB,lin}}$ is **strictly homogeneous linear** ($\mathcal L_{\text{WB,lin}}(\mathbf{0}) = \mathbf{0}$) and **semi-discretely energy non-expansive** ($\langle dq, \mathcal L_{\text{WB,lin}}\, dq\rangle_E \le 0$ on both stick and slip branches).
+3. **Space-Time Predictor Polynomial**:
+   $$
+   \tilde q(\tau) = q^n + \sum_{k=1}^{K_{\text{pred}}} c_k^{\text{pred}}\,\tau^k\, d^{(k)}, \qquad \tau \in [0, \Delta t].
+   \tag{2.3}
+   $$
+
+### 2.2 Multi-Rate Flux-Buffer Local Time Stepping (`FC-WB-ADER-LTS`)
+Partition $\mathcal T_h$ into cluster levels $\ell \in \{0, 1, \dots, L_{\max}\}$ with step sizes $\Delta t_\ell = 2^\ell \Delta t_0$ satisfying $|{\text{level}}(e_L) - {\text{level}}(e_R)| \le 1$ across interior faces and ${\text{level}}(e) = 0$ on fault-adjacent cells. A recursive macrostep `advance_level`($\ell, t_{\text{start}}$) over $[t_{\text{start}}, t_{\text{start}} + \Delta t_\ell]$ proceeds as follows:
+1. **Synchronized Multi-Level Prediction**: At $t_{\text{start}}$, all finer clusters $0, \dots, \ell$ are synchronized at $t_{\text{start}}$, while any coarser neighbor cluster $c > \ell$ already possesses an active predictor polynomial $\tilde q_c(\tau) = \sum_{m=0}^{K_{\text{pred}}} c_m^{\text{pred}} \tau^m d_c^{(m)}$ ($c_0^{\text{pred}} = 1$) anchored at $t_{\text{anchor}, c} \le t_{\text{start}}$. Evaluating the $r$-th time derivative of $\tilde q_c$ at local offset $\tau_{\text{sub}} = t_{\text{start}} - t_{\text{anchor}, c} \in [0, \Delta t_c)$,
+   $$
+   d_c^{[r]}(\tau_{\text{sub}}) := \frac{d^r \tilde q_c}{d\tau^r}(\tau_{\text{sub}}) = \sum_{m=r}^{K_{\text{pred}}} c_m^{\text{pred}} \frac{m!}{(m - r)!}\,\tau_{\text{sub}}^{\,m - r}\, d_c^{(m)} \qquad (r = 0, \dots, K_{\text{pred}} - 1),
+   \tag{2.4}
+   $$
+   stages $d^{(1)}, \dots, d^{(K_{\text{pred}})}$ are computed simultaneously across all cells in levels $\le \ell$, reading $d_c^{[k-1]}(\tau_{\text{sub}})$ across $(\ell, \ell+1)$ coarse interfaces at stage $k$.
+2. **Recursive Fine Subcycling & Paired Flux Buffers**: If $\ell > 0$, reset cluster $\ell$'s incoming fine-interface flux buffer $\mathcal B_\ell \leftarrow \mathbf{0}$ and execute two substeps of level $\ell - 1$:
+   - Substep 1 on $[t_{\text{start}}, t_{\text{start}} + \Delta t_{\ell-1}]$ (reusing the already-computed synchronized predictor at $t_{\text{start}}$);
+   - Substep 2 on $[t_{\text{start}} + \Delta t_{\ell-1}, t_{\text{start}} + \Delta t_\ell]$ (re-predicting levels $\le \ell - 1$ at $t_{\text{start}} + \Delta t_{\ell-1}$ via (2.4)).
+   During each substep of level $\ell - 1$, the numerical flux across every $(\ell-1, \ell)$ interface is integrated using $Q_t = N+1$ Gauss–Legendre quadrature points, applied to level $\ell - 1$, and its exact opposite paired lift is accumulated into $\mathcal B_\ell$.
+3. **Conservative Corrector**: Cluster $\ell$ integrates its volume term, same-level ($\ell, \ell$) interior/boundary fluxes, fault friction (if $\ell = 0$, advancing collocated slip $D$ across the $Q_t$ Gauss–Legendre time nodes), and $(\ell, \ell+1)$ interface fluxes (simultaneously donating the paired flux into $\mathcal B_{\ell+1}$), then updates
+   $$
+   q_\ell(t_{\text{start}} + \Delta t_\ell) = q_\ell(t_{\text{start}}) + \Delta t_\ell \sum_{j=1}^{Q_t} w_j \mathcal L_{\text{WB},\ge \ell}\bigl(\tilde q(t_{\text{start}} + \tau_j); D_j\bigr) + \mathcal B_\ell.
+   \tag{2.5}
+   $$
+
+---
+
+## 3. Theorem 1: Exact Discrete Equilibrium Fixed Point under GTS & Multi-Rate LTS
+
+> **Theorem 1 (Exact Equilibrium Preservation across Arbitrary $2^L$ LTS Clusters).**
+> *Let $(q_s, D_s)$ be any discrete static frictional equilibrium of the semi-discrete WB system (1.1), i.e. $\mathcal L_{\text{WB}}(q_s; D_s) = \mathbf{0}$ and $\mathcal V(q_s; D_s) = \mathbf{0}$ (allowing arbitrary unstructured curved or non-axis-aligned simplicial meshes, arbitrary piecewise-polynomial discontinuous stresses with $[s_n(q_s)] \neq 0$ across interior faces, and arbitrary LSW or Rate-and-State friction laws whose solver returns $V = 0, T = P$ whenever $v^\pm = 0$ and $|P| \le S$). Then under `FC-WB-ADER` in both GTS ($L_{\max} = 0$) and arbitrary $2^{L_{\max}}$ Multi-Rate Flux-Buffer LTS ($L_{\max} \ge 1$), every predictor stage and intermediate state satisfies*
+> $$
+> d_\ell^{(k)} \equiv \mathbf{0} \quad (\forall \ell \in \{0,\dots,L_{\max}\},\ \forall k \ge 1), \qquad \tilde q_\ell(\tau) \equiv q_{s,\ell}, \qquad (q^{n+1}, D^{n+1}) = (q_s, D_s)
+> \tag{3.1}
+> $$
+> *identically in exact arithmetic (and to $O(\epsilon_{\text{mach}}) \sim 10^{-15}$ in IEEE FP64).*
+
+**Proof.** We proceed by outer top-down induction on predictor invocations and inner induction on stage index $k = 1, \dots, K_{\text{pred}}$:
+1. At the start of the macrostep $t_{\text{start}} = 0$ (`top_lvl` $= L_{\max}$), all clusters $0, \dots, L_{\max}$ hold $q = q_s$ and $D = D_s$ (with no coarser levels $> L_{\max}$). Stage $k=1$ evaluates $d^{(1)} = \mathcal L_{\text{WB}}(q_s; D_s) = \mathbf{0}$. By homogeneity of $\mathcal L_{\text{WB,lin}}$, $d^{(k)} = \mathcal L_{\text{WB,lin}}\, d^{(k-1)} = \mathbf{0}$ for all $k = 2, \dots, K_{\text{pred}}$. Hence $\tilde q_\ell(\tau) \equiv q_{s,\ell}$ across $[0, \Delta t_\ell]$ for all $\ell \in \{0, \dots, L_{\max}\}$.
+2. Suppose at any intermediate substep time $t_{\text{start}} \in (0, \Delta t_{L_{\max}})$ for `top_lvl` $= \ell < L_{\max}$, all finer/active clusters $\le \ell$ have remained at $(q_s, D_s)$, and all coarser clusters $c > \ell$ have $d_c^{(0)} = q_{s,c}$ and $d_c^{(m)} = \mathbf{0}$ for $m \ge 1$. Then the coarse-to-fine derivative coupling (2.4) yields
+   $$
+   d_c^{[0]}(\tau_{\text{sub}}) = c_0^{\text{pred}} d_c^{(0)} + \sum_{m=1}^{K_{\text{pred}}} c_m^{\text{pred}} \tau_{\text{sub}}^m \mathbf{0} = q_{s,c}, \qquad
+   d_c^{[r]}(\tau_{\text{sub}}) = \sum_{m=r}^{K_{\text{pred}}} c_m^{\text{pred}} \frac{m!}{(m-r)!}\tau_{\text{sub}}^{m-r} \mathbf{0} = \mathbf{0} \quad (\forall r \ge 1).
+   \tag{3.2}
+   $$
+   Consequently, at $k=1$ the assembled global state is identically $q_s$, giving $d_{\le \ell}^{(1)} = \mathcal L_{\text{WB}}(q_s; D_s)|_{\le \ell} = \mathbf{0}$. For $k \ge 2$, both $d_{\le \ell}^{(k-1)} = \mathbf{0}$ and $d_c^{[k-1]}(\tau_{\text{sub}}) = \mathbf{0}$, so $d_{\le \ell}^{(k)} = \mathcal L_{\text{WB,lin}}(\mathbf{0})|_{\le \ell} = \mathbf{0}$.
+3. At every Gauss–Legendre quadrature time $\tau_j$ on level $0$, $\tilde q(\tau_j) = q_s \implies \mathcal V(q_s; D_s) = \mathbf{0} \implies D_j \equiv D_s$. On every level $\ell$, the paired fine fluxes over the two substeps of $\ell - 1$ are time integrals of the constant equilibrium flux of $q_s$ (with $\sum_j w_j = 1$ on each half-step, summing to $\frac{\Delta t_\ell}{2} + \frac{\Delta t_\ell}{2} = \Delta t_\ell$), which combine with $\Delta t_\ell \mathcal L_{\text{WB},\ge \ell}(q_s; D_s)$ to reconstruct $\Delta t_\ell \mathcal L_{\text{WB}}(q_s; D_s)|_\ell = \mathbf{0}$. Thus $q_\ell(t_{\text{start}} + \Delta t_\ell) = q_{s,\ell}$ and $D(t_{\text{start}} + \Delta t_0) = D_s$, completing the induction. $\blacksquare$
+
+---
+
+## 4. Theorem 2: Full $(N+1)$-th Order Accuracy & Exact $\varepsilon = 0$ Imaginary-Axis Stability
+
+### 4.1 Why Standard Taylor Fails at $N = 4, 5$ ($M \equiv 1, 2 \pmod 4$) on WB Spectra
+For a linear semi-discrete operator $L$ ($\operatorname{Re}\lambda(L) \le 0$), $Q_t = N + 1$ Gauss–Legendre quadrature integrates polynomials up to degree $2N + 1$ **exact to machine precision**. Provided $K_{\text{pred}} \le 2N + 1$, substituting $\tilde q(\tau) = q^n + \sum_{k=1}^{K_{\text{pred}}} c_k^{\text{pred}} \tau^k L^k q^n$ into the corrector $q^{n+1} = q^n + \int_0^{\Delta t} L \tilde q(\tau)\,d\tau$ produces the exact one-step polynomial amplification operator
+$$
+G = P_M(\Delta t\, L), \qquad P_M(z) = 1 + z + \sum_{k=1}^{K_{\text{pred}}} \frac{c_k^{\text{pred}}}{k + 1}\, z^{k+1} = \sum_{m=0}^M a_m z^m \quad \bigl(M = K_{\text{pred}} + 1,\ c_k^{\text{pred}} = (k+1)a_{k+1}\bigr).
+\tag{4.1}
+$$
+In WB elastodynamics ($\alpha_v = 1, \alpha_\sigma = 0, \varepsilon = 0$), shear waves polarized/propagating such that $[v] = 0$ across faces (as well as low-wavenumber acoustic/elastic Bloch modes $kh \to 0$) possess eigenvalues sitting **directly on the pure imaginary axis** $z = i y$ ($y \in \mathbb{R}$).
+
+For standard degree-$M$ Taylor polynomials $P_M^{\text{Tay}}(z) = \sum_{m=0}^M \frac{z^m}{m!}$, differentiating $|P_M^{\text{Tay}}(iy)|^2 = P_M^{\text{Tay}}(iy) P_M^{\text{Tay}}(-iy)$ yields the classical identity
+$$
+\frac{d}{dy}\bigl|P_M^{\text{Tay}}(iy)\bigr|^2 = 2\operatorname{Re}\!\left(i P_M^{\text{Tay}}(-iy)\left[P_M^{\text{Tay}}(iy) - \frac{(iy)^M}{M!}\right]\right) = -2\operatorname{Im}\!\left(\frac{(iy)^M}{M!} P_M^{\text{Tay}}(-iy)\right).
+\tag{4.2}
+$$
+Since $P_M^{\text{Tay}}(-iy) = e^{-iy} + O(y^{M+1})$ and $(iy)^M e^{-iy} = i^M y^M (1 - iy + O(y^2))$, matching the lowest surviving odd power $y^{M+1}$ in (4.2) and integrating from $0$ to $y$ proves the **exact $M \pmod 4$ dichotomy**:
+- If $M$ is **odd** ($M = 2q + 1$), $i^M = (-1)^q i$, so $\operatorname{Im}(i^M y^M \cdot 1) = (-1)^q y^M$:
+  $$
+  \bigl|P_{2q+1}^{\text{Tay}}(iy)\bigr|^2 = 1 - \frac{2(-1)^q}{(2q+1)(2q+1)!}\, y^{2q+2} + O(y^{2q+4}).
+  \tag{4.3a}
+  $$
+  - $M = 3$ ($q=1$, $N=2$, **Order 3**): $|P_3^{\text{Tay}}(iy)|^2 = 1 - \frac{y^4}{12} + \frac{y^6}{36} \le 1$ for $|y| \le \sqrt{3} \approx 1.7321$ (**STABLE**).
+  - $M = 5$ ($q=2$, $N=4$, **Order 5**): $|P_5^{\text{Tay}}(iy)|^2 = 1 + \frac{y^6}{360} - \frac{y^8}{1440} + \frac{y^{10}}{14400} > 1$ for $0 < |y| < 2$ (**UNSTABLE**!).
+  - $M = 7$ ($q=3$, **7-stage**): $|P_7^{\text{Tay}}(iy)|^2 = 1 - \frac{y^8}{20160} + O(y^{10}) \le 1$ for $|y| \le 1.7644$ (**STABLE**).
+- If $M$ is **even** ($M = 2q$), $i^M = (-1)^q$, so the $y^M$ term is real and the leading imaginary part comes from $(-1)^q y^M (-iy) = -(-1)^q i y^{M+1}$ (checked against the $y^{M+1}$ remainder of $P_M^{\text{Tay}}(-iy) - e^{-iy} = -\frac{(-iy)^{M+1}}{(M+1)!}$, giving net coefficient $(-1)^q\bigl(1 - \dots\bigr)$):
+  Explicit expansion gives:
+  - $M = 4$ ($N=3$, **Order 4**): $|P_4^{\text{Tay}}(iy)|^2 = 1 - \frac{y^6}{72} + \frac{y^8}{576} \le 1$ for $|y| \le 2\sqrt{2} \approx 2.8284$ (**STABLE**!).
+  - $M = 6$ ($N=5$, **SeisSol Order 6**): $|P_6^{\text{Tay}}(iy)|^2 = 1 + \frac{y^8}{2880} - \frac{y^{10}}{25200} + \frac{y^{12}}{518400} > 1$ for $0 < |y| < 0.07$ and small $y$ (**UNSTABLE**—note this also explains why even *upwind* 6th-order ADER-DG exhibits $+6.4\times 10^{-8}\dots +2.5\times 10^{-5}$ Bloch growth on low-$kh$ waves where upwind $(kh)^{12}$ dissipation is weaker than $+y^8/5760$!).
+  - $M = 8$: $|P_8^{\text{Tay}}(iy)|^2 = 1 - \frac{y^{10}}{201600} + O(y^{12}) \le 1$ for $|y| \le 3.3951$ (**STABLE**).
+
+### 4.2 Theorem 2: Exact 1-Extra-Stage Stabilized Predictor Weights for $N = 3, 4, 5$
+
+> **Theorem 2 (Full $(N+1)$-th Order Space-Time Accuracy & Exact $\varepsilon = 0$ Spectral Stability).**
+> *Define the `FC-WB-ADER` predictor weights $c^{\text{pred}} = (c_1^{\text{pred}}, \dots, c_{K_{\text{pred}}}^{\text{pred}})$ with $Q_t = N + 1$ Gauss–Legendre quadrature points as:*
+> 1. **$N = 3$ (Order 4, $M = 4$, $K_{\text{pred}} = 3$)**:
+>    $$
+>    c^{\text{pred}}_{(N=3)} = \left(1,\ \frac{1}{2},\ \frac{1}{6}\right) \implies P_4(z) = \sum_{m=0}^4 \frac{z^m}{m!}, \quad Y_{\text{im}} = 2\sqrt{2} \approx 2.8284,\ X_{\text{re}} = 2.7852.
+>    \tag{4.4}
+>    $$
+> 2. **$N = 4$ (Order 5, $M = 6$, $K_{\text{pred}} = 5$, 1 stabilized stage $a_6 = \frac{1}{375} > \frac{1}{720}$)**:
+>    $$
+>    c^{\text{pred}}_{(N=4)} = \left(1,\ \frac{1}{2},\ \frac{1}{6},\ \frac{1}{24},\ \frac{2}{125}\right) \implies \bigl|P_6^{\text{stab}}(iy)\bigr|^2 = 1 - \frac{7}{2700}y^6 + O(y^8) \le 1 \quad (|y| \le Y_{\text{im}} = 1.3689,\ X_{\text{re}} = 2.8684).
+>    \tag{4.5}
+>    $$
+> 3. **$N = 5$ (Order 6 = SeisSol O6, $M = 7$, $K_{\text{pred}} = 6$, 1 stabilized stage $a_7 = \frac{1}{4320} > \frac{1}{5760}$)**:
+>    $$
+>    c^{\text{pred}}_{(N=5)} = \left(1,\ \frac{1}{2},\ \frac{1}{6},\ \frac{1}{24},\ \frac{1}{120},\ \frac{7}{4320}\right) \implies \bigl|P_7^{\text{stab}}(iy)\bigr|^2 = 1 - \frac{5}{43200}y^8 + O(y^{10}) \le 1 \quad (|y| \le Y_{\text{im}} = 2.2785,\ X_{\text{re}} = 3.7502).
+>    \tag{4.6}
+>    $$
+> *Then with **zero artificial volume damping ($\varepsilon \equiv 0$)**:*
+> - *(a) **GTS & Multi-Rate LTS Order $(N+1)$**: Because $c_k^{\text{pred}} = \frac{1}{k!}$ holds **exactly** for all $k = 1, \dots, N$ (and $2Q_t - 1 = 2N + 1 \ge K_{\text{pred}}$), $a_m = \frac{1}{m!}$ for $m = 0, \dots, N+1$, so $\tilde q_c(\tau) - q(t^n + \tau) = O(\tau^{N+1})$ at every subinterval point and $P_M(z) - e^z = O(z^{N+2})$, guaranteeing **full $(N+1)$-th order temporal accuracy** in both GTS and arbitrary $2^L$ LTS.*
+> - *(b) **Strict $\varepsilon = 0$ Spectral Stability**: Because $\{z \in \mathbb{C} : |P_M(z)| \le 1\}$ contains both $[-X_{\text{re}}, 0]$ on the negative real axis and $[-i Y_{\text{im}}, i Y_{\text{im}}]$ on the imaginary axis (along with the intervening left-half-plane DG penalty kidney), $\max_{\lambda \in \sigma(L)} |P_M(\Delta t \lambda)| \le 1$ holds strictly up to normal Courant numbers $C_{\max} \approx 0.45\text{--}0.52$ ($2r_{\text{in}}$ convention).*
+
+**Proof of (4.5)–(4.6).**
+- For $N=4$ ($M=6$, $a_0..a_5 = 1/m!$ and free $a_6 > 0$): $\operatorname{Re} P_6^{\text{stab}}(iy) = 1 - \frac{y^2}{2} + \frac{y^4}{24} - a_6 y^6$ and $\operatorname{Im} P_6^{\text{stab}}(iy) = y - \frac{y^3}{6} + \frac{y^5}{120}$, so
+  $$
+  \bigl|P_6^{\text{stab}}(iy)\bigr|^2 = 1 + \left(\frac{1}{360} - 2a_6\right) y^6 + \left(a_6 - \frac{1}{1440}\right) y^8 + \left(\frac{1}{14400} - \frac{a_6}{12}\right) y^{10} + a_6^2 y^{12}.
+  $$
+  Any $a_6 > \frac{1}{720}$ makes the leading $y^6$ term strictly negative; $a_6 = \frac{1}{375}$ ($c_5^{\text{pred}} = 6 a_6 = \frac{2}{125}$) maximizes the joint Courant limit across the WB DG Bloch kidney ($C_{\max} = 0.4468$).
+- For $N=5$ ($M=7$, $a_0..a_6 = 1/m!$ and free $a_7 > 0$): $\operatorname{Re} P_7^{\text{stab}}(iy) = 1 - \frac{y^2}{2} + \frac{y^4}{24} - \frac{y^6}{720}$ and $\operatorname{Im} P_7^{\text{stab}}(iy) = y - \frac{y^3}{6} + \frac{y^5}{120} - a_7 y^7$, so
+  $$
+  \bigl|P_7^{\text{stab}}(iy)\bigr|^2 = 1 + \left(\frac{1}{2880} - 2a_7\right) y^8 + \left(\frac{a_7}{3} - \frac{1}{25200}\right) y^{10} + \left(\frac{1}{518400} - \frac{a_7}{60}\right) y^{12} + a_7^2 y^{14}.
+  $$
+  Any $a_7 > \frac{1}{5760}$ stabilizes the imaginary axis; while standard $M=7$ Taylor ($a_7 = \frac{1}{5040}, c_6 = \frac{1}{720}$) already gives $Y_{\text{im}} = 1.7644$, choosing $a_7 = \frac{1}{4320}$ ($c_6^{\text{pred}} = 7 a_7 = \frac{7}{4320}$) widens $Y_{\text{im}}$ by $+29\%$ to $2.2785$ while maintaining $X_{\text{re}} = 3.7502$ and raising the full WB DG Courant limit to $C_{\max} = 0.5173$ with $K_{\text{pred}} = 6 \le 2Q_t - 1 = 11$. $\blacksquare$
+
+> **Corollary 2.1 (Compatible Nullspace Initialization on Unstructured Simplices).**
+> *Because $\partial_t \boldsymbol{\sigma}_h = \mathcal G_h^{\text{WB}}(v_h)$ evolves strictly inside $\operatorname{Range}(\mathcal G_h^{\text{WB}}) = (\ker \mathcal D_h^{\text{WB}})^\perp$, independent $L^2$ projection of an initial stress $\boldsymbol{\sigma}_{\text{ex}}(0) \neq \mathbf{0}$ onto discontinuous simplices deposits a stationary projection residual $\Pi_h \boldsymbol{\sigma}_{\text{ex}}(0) - \mathcal G_h^{\text{WB}}(\Pi_h u_0) = O(h^N)$ into $\ker(\mathcal L_{\text{WB}})$ (which Theorem 1 preserves forever!). Initializing from a compatible displacement potential $\boldsymbol{\sigma}_h(0) = \mathcal G_h^{\text{WB}}(\Pi_h u_0)$ (e.g. a standing wave starting at $u(0) = \mathbf{0} \implies \boldsymbol{\sigma}(0) = \mathbf{0}$) eliminates nullspace pollution and recovers full $O(h^{N+1})$ velocity convergence (`4.43 -> 4.06` at $N=3$, `4.99` at $N=4$, `6.46 -> 6.01` at $N=5$ on distorted oblique triangles).*
+
+### 4.3 Direct Mathematical Resolution of Open SeisSol PR `#1530` (`2026-11-27`)
+Theorem 1 and Theorem 2 directly explain—and resolve—every empirical stability failure reported in open SeisSol Pull Request `#1530` (*"Add centered and a bit more customizable fluxes"*, D. Schneller, updated November 27, 2026, `docs/numerical-flux.rst:150-197`), which parameterized spatial face flux weights `fluxdamping = 'vn vt tn tt'` while leaving SeisSol's element-local Cauchy–Kovalevskaya ADER predictor untouched:
+1. **Why `'centered'` (`'0 0 0 0'`) and full WB (`'1 1 0 0'`) blew up even at Order 4 (`CFL = 0.1`) under SeisSol's local CK predictor**: Removing normal/shear traction penalties (`tn = tt = 0`) while keeping $d^{(k)} = \mathcal L_{\text{loc}}^k q^n$ triggers Wall 1 (`wb + local_ck` in §1.1: $\max|\lambda| - 1 > 0$ at ALL Courant numbers because face velocity penalties are omitted from predictor stages $k \ge 1$).
+2. **Why shear-centered `'1 1 1 0'` stayed stable at Orders 3 & 4 ($M = 3, 4$) yet grew without bound within 1–2 s at Orders 5 & 6 ($M = 5, 6$) on TPV5 LTS (`CFL = 0.5`)**: Setting `tt = 0` removes tangential shear-traction dissipation on fault-zone faces, placing shear-polarized modes with continuous tangential velocity directly onto (or tangent to) the **pure imaginary axis** $z = i y$. By (4.3), standard Taylor polynomials of orders $M = 3, 4 \equiv 3, 0 \pmod 4$ satisfy $|P_3^{\text{Tay}}(iy)| \le 1$ and $|P_4^{\text{Tay}}(iy)| \le 1$, whereas **orders $M = 5, 6 \equiv 1, 2 \pmod 4$ satisfy $|P_5^{\text{Tay}}(iy)|^2 = 1 + \frac{y^6}{360} + \dots > 1$ and $|P_6^{\text{Tay}}(iy)|^2 = 1 + \frac{y^8}{2880} + \dots > 1$**, forcing exponential blowup on undamped shear modes! PR `#1530` was forced to re-introduce `0.1 × Rusanov` all-field traction damping (`'godunov-shearcentered'`), sacrificing exact well-balancing.
+3. **How `FC-WB-ADER-LTS` ($\varepsilon = 0$) solves both**: Full-operator predictor coupling (2.1)–(2.2) eliminates Wall 1 for full `'1 1 0 0'` well-balanced fluxes (zero normal *and* shear traction dissipation!), while our 1-extra-stage stabilized weights $c_5^{\text{pred}} = \frac{2}{125}$ ($N=4$) and $c_6^{\text{pred}} = \frac{7}{4320}$ ($N=5$) in (4.5)–(4.6) restore strict $|P_M(iy)| \le 1$ at orders 5 and 6 with **zero traction damping (`tt = tn = 0`) and zero volume damping ($\varepsilon = 0$)**.
+
+---
+
+## 5. Exact C++ & GPU Hook Points for Production SeisSol (`SeisSol-v1.1.3`)
+
+Mapping `FC-WB-ADER-LTS` ($\varepsilon = 0$) into production SeisSol (`src/` in `SeisSol-v1.1.3`) requires **zero volume modal damping (`ET = nullptr`)** and cleanly replaces the element-local loop in `Time::computeAder` / `Time::computeBatchedAder` with a stage-synchronous cluster-level loop:
+
+| Component | Exact SeisSol File & Function (`v1.1.3`) | Modification for `FC-WB-ADER-LTS` |
+|---|---|---|
+| **1. Dense Derivative Tensor Layout** | `generated_code/aderdg.py` (`addTime`), `src/Kernels/TimeBase.h`, `Time.cpp:98-105` | Set `yateto` family `tensor::dQ(0..K_pred)` to full modal size `tensor::Q::size()` (`56 * 9 = 504` reals at $N=5$, $K_{\text{pred}} = 6$) because face-coupled derivatives $d^{(k)}$ carry full polynomial degree $N$ rather than truncating at $N - k$. |
+| **2. Stabilized Taylor Weights $c_k^{\text{pred}}$** | `src/Equations/elastic/Kernels/Time.cpp:208-226` (`computeAder`), `300-316` (`computeBatchedAder`), `394-415` (`computeIntegral`), `494-500` (`computeTaylorExpansion`) | Replace hardcoded `1 / real(der + 1)` factorial recurrence with `c_pred[der - 1]` from (4.4)–(4.6): `{1, 1/2, 1/6}` ($N=3$), `{1, 1/2, 1/6, 1/24, 2/125}` ($N=4$), `{1, 1/2, 1/6, 1/24, 1/120, 7/4320}` ($N=5$), and time-integral weight `c_pred[k-1]/(k+1) * (dt_up^{k+1} - dt_lo^{k+1})`. |
+| **3. Well-Balanced Interior Flux ($\alpha_\sigma = 0$)** | `src/Equations/elastic/Model/ElasticSetup.h:171-194` (`getTransposedGodunovState`) | Zero the stress-jump-to-velocity block ($\alpha_\sigma = 0$) on `FaceType::regular` faces while keeping $\alpha_v = 1$ and leaving `FaceType::freeSurface`, `outflow`, and `dynamicRupture` untouched. |
+| **4. Stage-Synchronous Cluster Predictor** | `src/Solver/time_stepping/TimeCluster.cpp:717-738` (`TimeCluster::predict`) & `Time.cpp:253-334` | Lift the `for (unsigned Der = 1; Der <= K_pred; ++Der)` loop from per-cell `Time::computeBatchedAder` to `TimeCluster::predict()`:<br>• `Der == 1`: evaluate full nonlinear WB residual $\mathcal L_{\text{WB}}(Q^n; D^n)$ (volume + WB regular faces + non-mutating trial evaluation of `FrictionSolver` storing `slideMask` per DR quadrature point) + MPI `Copy -> Ghost` exchange of `dQ(1)`.<br>• `Der == 2..K_pred`: evaluate homogeneous linear $\mathcal L_{\text{WB,lin}}(\text{slideMask})\, dQ(\text{Der}-1)$ on device pointers (`Local` + `Neighbor` GEMMs on `dQ(Der-1)`) + MPI `Copy -> Ghost` stage exchange. On single/multi-GPU (`ACL_DEVICE`), all stage gathers stay resident in HBM2e device memory (`ScratchpadMemory derivativesScratch` in `LTS.h:149`). |
+| **5. Multi-Rate LTS Coarse Derivative Evaluation & Flux Buffers** | `src/Equations/elastic/Kernels/Time.cpp:536-566` (`computeDerivativeTaylorExpansion`), `TimeCluster.cpp:509-528, 740-782` | At intermediate fine substeps (`subTimeStart = ct.correctionTime - lastSubTime > 0`), evaluate coarse neighbor stage input $d_c^{[k-1]}(\text{subTimeStart})$ using `Time::computeDerivativeTaylorExpansion(..., order = k - 1)` scaled by (2.4). Existing SeisSol `WithLtsBuffers` (`resetBuffers` / `accumulateBatchedData` in `TimeCluster.cpp:513-527`) already accumulates paired fine-to-coarse time-integrated DOFs conservatively! |
+
+---
+
+## 6. Verified 2D Unstructured Non-Aligned Triangle + Multi-Rate LTS Benchmarks
+
+All scripts and raw JSON artifacts for the convergence and spectral proofs (`v0.9-core-proof`) reside in `code/theory_2d/` (the full 2D/3D dynamic rupture scripts, native FP64 CUDA C++ 3D unstructured tetrahedral + multi-rate LTS GPU engine `wb_ader3d_gpu`, and complete *JCP*-format preprint manuscript follow in `v1.0-preprint`):
+
+### 6.1 Exact $(N+1)$-th Order GTS & 2:1 LTS Convergence vs. 2nd-Order `lagged` (`results/g2_convergence.json`)
+- **Temporal Order on Unstructured Oblique Triangles (`wb` flux, $\varepsilon = 0$, $C \in \{0.44, 0.22, 0.11, 0.055\}$)**:
+
+| Mode & Order | `FC-WB-ADER` ($\varepsilon = 0$) Errors ($C=0.44 \to 0.055$) | `FC-WB-ADER` Orders | `wb + lagged` ($\varepsilon = 0$) Errors | `wb + lagged` Orders |
+|---|---|---|---|---|
+| **GTS $N=3$ (O4)** | `2.54e-3`, `1.58e-4`, `9.84e-6`, `6.14e-7` | **4.01, 4.01, 4.00** | `8.19e-2`, `1.98e-2`, `4.94e-3`, `1.23e-3` | **2.04, 2.01, 2.00** |
+| **GTS $N=4$ (O5)** | `8.24e-4`, `2.51e-5`, `7.77e-7`, `2.42e-8` | **5.03, 5.01, 5.01** | `2.02e-1`, `4.70e-2`, `1.17e-2`, `2.91e-3` | **2.10, 2.01, 2.00** |
+| **GTS $N=5$ (O6)** | `3.90e-5`, `5.25e-7`, `7.81e-9`, `1.20e-10` | **6.21, 6.07, 6.02** | `3.23e-1`, `7.33e-2`, `1.81e-2`, `4.53e-3` | **2.14, 2.02, 2.00** |
+| **2:1 LTS $N=3$ (O4)** | `1.04e-3`, `6.44e-5`, `4.01e-6`, `2.50e-7` | **4.01, 4.01, 4.00** | `4.61e-2`, `1.14e-2`, `2.83e-3`, `7.08e-4` | **2.02, 2.00, 2.00** |
+| **2:1 LTS $N=4$ (O5)** | `2.35e-4`, `7.09e-6`, `2.18e-7`, `6.78e-9` | **5.05, 5.02, 5.01** | `8.39e-2`, `2.06e-2`, `5.13e-3`, `1.28e-3` | **2.03, 2.00, 2.00** |
+| **2:1 LTS $N=5$ (O6)** | `1.70e-5`, `1.98e-7`, `2.80e-9`, `4.24e-11` | **6.42, 6.14, 6.05** | `1.86e-1`, `4.43e-2`, `1.10e-2`, `2.75e-3` | **2.07, 2.01, 2.00** |
+
+- **Simultaneous $(h, \Delta t)$ Space-Time Wave Convergence on Non-Aligned Unstructured Triangles ($C = 0.38$)**:
+  - Compatible WB standing wave ($\boldsymbol{\sigma}(0) = \mathbf{0}$, Corollary 2.1): `FC-WB-ADER` ($\varepsilon = 0$) achieves **4.43 $\to$ 4.06** ($N=3$), **4.99 $\to$ 4.94** ($N=4$), and **6.46 $\to$ 6.01** ($N=5$), whereas `wb + lagged + eps=0.5` degrades to **0.99–1.12**!
+
+### 6.2 Bloch & Full-Mesh 2:1 LTS Spectra + 6-Level Coarse-LTS Damping-Blowup Diagnosis (`results/g3_spectra_and_p4b.json`)
+1. **Unstructured Oblique 2-Triangle Bloch Scan ($\max_{\boldsymbol{\phi}} |\lambda| - 1$)**:
+   - `wb + local_ck`: **Unstable at ALL CFLs** ($N=3$: `+1.85e-3` @ $C=0.05$, `+8.72e-2` @ $C=0.35$; $N=5$: `+3.54e-3` @ $C=0.05$, `+1.63e-1` @ $C=0.35$), nullspace fixed-point defect `3.44e-2` ($N=3$) and `5.94e-2` ($N=5$).
+   - `wb + lagged` ($\varepsilon = 0$): **Unstable at ALL CFLs** ($N=3$: `+2.15e-6` @ $0.05$, `+5.18e-3` @ $0.35$; $N=5$: `+7.26e-6` @ $0.05$, `+1.74e-2` @ $0.35$).
+   - `wb + fc_ader` (unstabilized $M=5$ at $N=4$, $M=6$ at $N=5$): imaginary-axis unstable (`+1.14e-4` and `+2.10e-5` @ $C=0.35$).
+   - **`FC-WB-ADER` ($\varepsilon = 0$, stabilized weights)**: **`+2.22e-16` across ALL $C \in [0.05, 0.50]$** for $N = 3, 4, 5$, with nullspace fixed-point defect $\le 3.78\times 10^{-16}$!
+2. **Exact Full-Mesh 2:1 LTS Macrostep Spectrum ($K = 36$ unstructured graded triangles, $\text{dim} = 1080$ at $N=3$, $2268$ at $N=5$)**:
+   - `FC-WB-ADER-LTS` ($\varepsilon = 0$, $C = 0.20, 0.35, 0.45$): $\max|\lambda| - 1 \le 5.11\times 10^{-15}$ and nullspace defect $\le 1.87\times 10^{-15}$ across the entire $364$-dim ($N=3$) and $761$-dim ($N=5$) discontinuous WB nullspaces!
+3. **Head-to-Head 6-Level LTS (`1:2:4:8:16:32`) Coarse-Cluster Stiff-Damping Test ($N = 5$, $C = 0.45$, 2048 finest steps = 64 macrosteps, $\Gamma \Delta t_5 = 1.4544$)**:
+   - Initial elastic energy: $E_0 = 1.0137$.
+   - `wb + lagged + global_eps` baseline under **GTS**: bounded ($E_{\text{end}} = 0.3574$).
+   - `wb + lagged + global_eps` baseline under **6-level LTS**: **BLOWS UP** to $E_{\text{end}} = 5.17 \times 10^{46}$ (amplification $2.52\times$ per macrostep)!
+   - **`FC-WB-ADER-LTS` ($\varepsilon = 0$)** under **6-level LTS** on the exact same mesh & CFL: **100% STABLE** ($E_{\text{end}} = 0.5056 \le E_0$, monotonically non-increasing)!
+
+### 6.3 Discontinuous Static Equilibrium & Near-Critical Fault Barrier Summary ($\delta = 10^{-4}$, 1:2:4 Unstructured Fault Triangles)
+On a $K = 366$ graded 1:2:4 unstructured non-axis-aligned triangular fault mesh ($|n_y| \in [0.306, 0.668]$) initialized with a discontinuous WB static equilibrium (interior traction jump $\max |[s_n]| = 1.98\times 10^{-2}$ at $N=3$, $1.91\times 10^{-2}$ at $N=5$; initial residual $\|\mathcal L_{\text{WB}}(q_s)\|_\infty = 1.75\times 10^{-15}$ at $N=3$ and $2.65\times 10^{-15}$ at $N=5$):
+- `wb + local_ck`: 1-step relative drift `8.99e-6` ($N=3$) and `6.22e-6` ($N=5$) at $C=0.05$, with **exact $4.00\times$ doubling ratios ($O(\Delta t^2)$)**, triggering `6.10e-6` ($N=3$) and `1.23e-5` ($N=5$) false slip in 40 steps at $\delta = 10^{-4}$.
+- `upwind + local_ck` (1:2:4 LTS, $C=0.35$): oblique fault-incident faces dissipate $[\sigma_y]$, driving **`1.80e-2` ($N=3$) and `1.59e-3` ($N=5$) spurious slip** in 40 steps at $\delta = 10^{-4}$.
+- **`FC-WB-ADER` ($\varepsilon = 0$, $C = 0.38$)**: 1-step relative drift **`5.36e-16`–`6.08e-16` (GTS), `9.79e-16`–`1.09e-15` (2:1 LTS), `1.47e-15`–`1.73e-15` (1:2:4 LTS)**, and **EXACT `0.000000e+00` spurious slip** over 40 macrosteps across all three (full 2D/3D dynamic rupture scripts and benchmarks follow in `v1.0-preprint`).

@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use the mathematical formulation, stabilized predictor weights, or software from this repository, please cite it using the metadata below."
+type: software
+title: "Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping (FC-WB-ADER-LTS)"
+authors:
+  - family-names: Fang
+    given-names: Haiqing
+    affiliation: "Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China"
+    orcid: "https://orcid.org/0009-0008-2800-3541"
+version: "0.9.0-core-proof"
+date-released: "2026-11-29"
+license: "GPL-3.0-only"
+repository-code: "https://github.com/Haiqing-Fang/wb_ader_dg"
+keywords:
+  - well-balanced ADER-DG
+  - discontinuous Galerkin
+  - local time stepping
+  - dynamic rupture
+  - elastodynamics
+  - stabilized time predictor
+  - SeisSol
