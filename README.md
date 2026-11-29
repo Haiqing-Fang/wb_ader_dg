@@ -2,7 +2,7 @@
 
 **Author:** Haiqing Fang ([ORCID: 0009-0008-2800-3541](https://orcid.org/0009-0008-2800-3541))  
 **Affiliation:** Department of Earth and Space Sciences, Southern University of Science and Technology (SUSTech), Shenzhen 518055, China  
-**Version:** `v1.2-preprint` (November 29, 2026)  
+**Version:** `v1.3-preprint` (November 29, 2026)  
 **Project Website:** [https://haiqing-fang.github.io/wb_ader_dg/](https://haiqing-fang.github.io/wb_ader_dg/)
 
 ---
@@ -11,7 +11,7 @@
 
 | Manuscript | Authors | Format | PDF |
 |---|---|---|---|
-| **Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture** | Haiqing Fang (2026) | *J. Comput. Phys.* preprint, 21 pp | [`Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf`](papers/Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf) |
+| **Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture** | Haiqing Fang (2026) | *J. Comput. Phys.* preprint, 23 pp (13 figs) | [`Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf`](papers/Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf) |
 | **Upwind-Type Dissipation of Stress Causes Spurious Slip on Frictional Faults in Dynamic Rupture Simulations** *(Companion Paper I)* | Haiqing Fang, Changjiang Fang, Wenqiang Zhang, Zijia Wang, Zhenguo Zhang (2026) | *JGR: Solid Earth* manuscript (v4) | [`Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf`](papers/Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf) |
 | **Supporting Information for Companion Paper I** | Haiqing Fang et al. (2026) | *JGR: Solid Earth* SI (v4) | [`Paper1_Fang_etal_2026_Supporting_Information.pdf`](papers/Paper1_Fang_etal_2026_Supporting_Information.pdf) |
 
@@ -24,7 +24,7 @@ In dynamic earthquake rupture simulations, upwind numerical fluxes penalize both
 **`FC-WB-ADER-LTS` ($\varepsilon \equiv 0$)** resolves all five technical bottlenecks simultaneously:
 
 1. **Exact Equilibrium Preservation under Arbitrary $2^L$ Multi-Rate LTS and Bimaterial Interfaces (Theorem 1):** Recursive full-operator face-coupled prediction ($d^{(1)} = \mathcal{L}_{\mathrm{WB}}(q^n; D^n)$, $d^{(k)} = \mathcal{L}_{\mathrm{WB,lin}}(\chi_{\mathrm{slide}}^n) d^{(k-1)}$), coarse-to-fine Taylor time-derivative coupling $d_c^{[r]}(\tau_{\mathrm{sub}}) = \frac{d^r \tilde{q}_c}{d\tau^r}(\tau_{\mathrm{sub}})$, conservative $Q_t = N+1$ Gauss–Legendre flux buffers, and the dual heterogeneous/bimaterial ($Z^- \neq Z^+$) WB flux preserve arbitrary discontinuous static frictional equilibria to IEEE FP64 machine precision ($\sim 10^{-16}\text{--}10^{-14}$) across GTS and arbitrary $2^L$ LTS clusters with exact semi-discrete energy dissipation ($\dot{E}_{\mathrm{face}} = -\frac{Z^- Z^+}{Z^- + Z^+}[v]^2 \le 0$, verified to `rel_err = 0.00e+00`).
-2. **Exact $M \bmod 4$ Imaginary-Axis Dichotomy & Closed-Form $\varepsilon \equiv 0$ Stabilized Weights (Theorem 2):** Proves why centered and shear-centered fluxes (including open `SeisSol/SeisSol` Pull Request `#1530`) remain stable at Orders 3–4 ($M \equiv 3, 0 \pmod 4$) yet blow up at Orders 5–6 ($M \equiv 1, 2 \pmod 4$, with $|P_6^{\mathrm{Tay}}(iy)|^2 > 1$ for all $y \neq 0$), and derives exact one-extra-stage stabilized weights **$c_5 = 2/125$ ($N=4$, Order 5)** and **$c_6 = 7/4320$ ($N=5$, Order 6)** restoring exact $(N+1)$-th order temporal accuracy and $\max|\lambda|-1 = 2.22\times 10^{-16}$ up to $\mathrm{CFL} = 0.50$ with **zero traction damping ($\alpha_\sigma = 0$) and zero volume damping ($\varepsilon \equiv 0$)**.
+2. **Exact $M \bmod 4$ Imaginary-Axis Dichotomy & Closed-Form $\varepsilon \equiv 0$ Stabilized Weights (Theorem 2):** Proves why standard Taylor predictors remain stable on undamped pure-imaginary shear modes at Orders 3–4 ($M \equiv 3, 0 \pmod 4$) yet become unconditionally unstable at Orders 5–6 ($M \equiv 1, 2 \pmod 4$, with $|P_6^{\mathrm{Tay}}(iy)|^2 > 1$ for all $y \neq 0$), and derives exact one-extra-stage stabilized weights **$c_5 = 2/125$ ($N=4$, Order 5)** and **$c_6 = 7/4320$ ($N=5$, Order 6)** restoring exact $(N+1)$-th order temporal accuracy and $\max|\lambda|-1 = 2.22\times 10^{-16}$ up to $\mathrm{CFL} = 0.50$ with **zero traction damping ($\alpha_\sigma = 0$) and zero volume damping ($\varepsilon \equiv 0$)**.
 3. **Friction-Law-Universal $(N+1)$-th Order Active Nonlinear Accuracy (Theorem 3):** Pairs node-local implicit-function Cauchy-product Taylor-jet fault prediction with the exact $Q_t = N+1$ Gauss–Legendre spectral integration matrix ($A^{\mathrm{GL}}$) Picard collocation corrector (`coupled_gl`), overcoming the 1st- and 2nd-order active-sliding collapse of `frozen_fwd` and `frozen_gl` for **any smooth constitutive DAE** ($\tau_{\mathrm{lock}} - \eta_{\mathrm{rad}} V = \mathcal{T}(V, \bm{\theta}, \sigma_n)$, $\dot{\bm{\theta}} = \bm{\mathcal{G}}$ with $\eta_{\mathrm{rad}} + \partial_V \mathcal{T} > 0$). Achieves **Orders `4.03–4.08` ($N=3$), `5.05–5.14` ($N=4$), and `6.11–6.24` ($N=5$)** across linear/exponential slip-weakening AND regularized Dieterich–Ruina rate-and-state Aging and Slip laws (including 3D variable normal stress $\sigma_n(t)$ and rotating 3D rake $\bm{e}(t)$ in GTS and 2:1 LTS, reducing 3D error down to **`5.02e-14` for LSW (`2.09e9×` gain)** and **`4.69e-14` for RSF-Aging (`3.65e8×` gain)**, plus **`1.4e11×–1.5e11×` lower quasi-static RSF slip error** and **`9.6e10×–4.1e12×` lower stress error** vs. `upwind`) while leaving Theorems 1–2 identically invariant.
 4. **Full 30 s 3D SCEC TPV5 Dynamic Rupture under 5-Cluster Tetrahedral LTS (`116,142` Tets, `20.9M` FP64 DOFs, Exact Zero Post-Arrest Creep & `7.01×` Reference Validation):** On a graded 3D unstructured tetrahedral TPV5 mesh (`1:2:4:8:16` LTS, `CFL = 0.38`), `wb + lagged + global_eps` blows up at $t = 0.305\,\mathrm{s}$, `wb + local_ck` blows up at $t = 2.541\,\mathrm{s}$, and `upwind + local_ck` produces localized stress-jump spikes (`14.11 m`), `0.655 m` RMS error (`+4.20%` seismic-moment inflation), and `0.811 m` (`9.31e4 m³` potency) of spurious post-arrest creep (`20–30 s`) across `1,795` fault nodes. **`FC-WB-ADER-LTS` ($\varepsilon \equiv 0$)** completes all `30.0 s` in **`429.4 s` (`7.16 min`, `1.07 GiB` VRAM on 1 NVIDIA A100)** — **`7.01×` faster** than the full 30 s `3,010.9 s` (`50.18 min`) `GTS CFL = 0.10` reference — matching all `41,837` active fault nodes to **`8.16e-5 m` RMS (`0.0022%` rel. $L^2$, `8,028×` more accurate than `upwind`)** and **`0.0016%` seismic moment ($M_0 = 4.9211\times 10^{19}$ vs. $4.9212\times 10^{19}\,\mathrm{N\cdot m}$)** with **exact `0.000000e+00 m` (`0.0 m³`) post-arrest creep over `20–30 s`**.
 5. **Three-Tier Multi-Rate LTS, Normal-CFL, and Native FP64 A100 GPU Speedup (`41.1×–44.5×` Combined Acceleration):** By simultaneously unlocking 5-cluster multi-rate LTS (`1.62×–2.60×` over GTS at identical CFL), normal Courant numbers (`4.98×–7.17×` end-to-end speedup over the small-CFL GTS fallback `CFL = 0.08–0.10`), and native FP64 CUDA execution (`7.45×–8.77×` over a dual-socket 48-core AMD EPYC 7F72 server, `218×–249×` over 1 core, verified to $\le 2.79\times 10^{-13}$ residual agreement), `FC-WB-ADER-LTS` reduces the `30 s` 3D TPV5 Order 4 simulation from **`5.05 hours`** (48-core CPU `CFL = 0.10` GTS) to **`7.16 minutes`** on a single A100 GPU.
@@ -53,13 +53,13 @@ Complete proofs are provided in [`docs/THEORY_FC_WB_ADER_LTS.md`](docs/THEORY_FC
 |---|---|---|---|---|---|---|
 | **$N = 3$** | **4** | $3$ | $\left(1,\ \frac{1}{2},\ \frac{1}{6}\right)$ | $2.8284$ | $2.7853$ | `2.22e-16` |
 | **$N = 4$** | **5** | $5$ | $\left(1,\ \frac{1}{2},\ \frac{1}{6},\ \frac{1}{24},\ \frac{2}{125}\right)$ | $1.3690$ | $2.8685$ | `2.22e-16` |
-| **$N = 5$** | **6 (SeisSol O6)** | $6$ | $\left(1,\ \frac{1}{2},\ \frac{1}{6},\ \frac{1}{24},\ \frac{1}{120},\ \frac{7}{4320}\right)$ | $2.2785$ | $3.7503$ | `2.22e-16` |
+| **$N = 5$** | **6** | $6$ | $\left(1,\ \frac{1}{2},\ \frac{1}{6},\ \frac{1}{24},\ \frac{1}{120},\ \frac{7}{4320}\right)$ | $2.2785$ | $3.7503$ | `2.22e-16` |
 
 ---
 
 ## Verification Results & Figures (`FC-WB-ADER-LTS`)
 
-All 9 multi-panel figures (`.png` and `.pdf` in [`figures/paper2_fc_wb_ader_lts/`](figures/paper2_fc_wb_ader_lts/)) are generated directly from the archived 2D and 3D GPU benchmark outputs via [`code/plot_paper2_figures.py`](code/plot_paper2_figures.py).
+All 13 multi-panel figures (`.png` and `.pdf` in [`figures/paper2_fc_wb_ader_lts/`](figures/paper2_fc_wb_ader_lts/)) are generated directly from the archived 2D and 3D GPU benchmark outputs via [`code/plot_paper2_figures.py`](code/plot_paper2_figures.py).
 
 ### Figure 1: Complex Stability Regions and Imaginary-Axis $M \bmod 4$ Dichotomy
 ![Figure 1: Imaginary-axis stability regions and amplification excess](figures/paper2_fc_wb_ader_lts/fig1_imaginary_axis_stability.png)
@@ -87,6 +87,18 @@ All 9 multi-panel figures (`.png` and `.pdf` in [`figures/paper2_fc_wb_ader_lts/
 
 ### Figure 9: Friction-Law-Universal Orders 4–6 (Theorem 3: LSW & Rate-and-State), Bimaterial WB ($Z^+/Z^- = 2.5$), and 30 s 3D TPV5 Accuracy vs. GTS Reference
 ![Figure 9: Theorem 3 friction-law-universal convergence, bimaterial WB equilibria, and 30 s 3D TPV5 pointwise slip accuracy](figures/paper2_fc_wb_ader_lts/fig9_coupled_gl_weakening_and_bimaterial.png)
+
+### Figure 10: Rate-and-State Friction (Aging & Slip Laws) Work–Precision & Quasi-Static Post-Arrest Creep Suppression
+![Figure 10: Rate-and-state friction Aging and Slip law convergence, 3D A100 work-precision Pareto curve, and 1:2:4 LTS quasi-static creep suppression](figures/paper2_fc_wb_ader_lts/fig10_rsf_universality_and_quasistatic_afterslip.png)
+
+### Figure 11: 3D SCEC TPV5 Full-Fault Spatial Anatomy, Pointwise Error Map, and Along-Strike / Down-Dip Transects
+![Figure 11: 3D SCEC TPV5 upwind edge spikes, pointwise difference map vs GTS reference, and along-strike/down-dip transects](figures/paper2_fc_wb_ader_lts/fig11_3d_tpv5_spatial_fault_and_transects.png)
+
+### Figure 12: 5-Cluster (1:2:4:8:16) LTS Workload Distribution, 30 s Wavefield Energy Evolution, and Peak Slip Lock-In
+![Figure 12: 5-cluster LTS workload distribution, 30 s elastic energy history, and peak slip lock-in with A100 scaling](figures/paper2_fc_wb_ader_lts/fig12_3d_tpv5_energetics_and_clusters.png)
+
+### Figure 13: Architectural Paradigm Comparison — Classical Element-Local CK ADER-DG-LTS vs. Proposed `FC-WB-ADER-LTS`
+![Figure 13: End-to-end architectural comparison between classical element-local CK ADER-DG-LTS and proposed FC-WB-ADER-LTS](figures/paper2_fc_wb_ader_lts/fig13_architectural_paradigm_comparison.png)
 
 ---
 

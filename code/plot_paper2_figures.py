@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generate all 8 publication-grade multi-panel figures (.pdf and 220-DPI .png) for
+Generate all 13 publication-grade multi-panel figures (.pdf and 220-DPI .png) for
 Paper II: FC-WB-ADER-LTS (Haiqing Fang, 2026) directly from the verified 2D and 3D GPU JSON/NPZ outputs.
 """
 import json
@@ -10,6 +10,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import LogNorm
+from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 R2D = os.path.join(ROOT, "code", "theory_2d", "results")
@@ -78,7 +79,7 @@ def make_fig1():
 
     specs = [
         (a_t4, C_BLUE, "-",  r"N=3 (Order 4): $P_4^{\mathrm{Tay}}$ ($Y_{\mathrm{im}}=2.83$)"),
-        (a_t6, C_RED,  ":",  r"N=5 unstab. $P_6^{\mathrm{Tay}}$ (SeisSol PR #1530 wall)"),
+        (a_t6, C_RED,  ":",  r"N=5 unstab. $P_6^{\mathrm{Tay}}$ (standard $M=6$ Taylor)"),
         (a_s5, C_GOLD, "--", r"N=4 stab. FC-WB-ADER ($c_5=2/125,\ Y_{\mathrm{im}}=1.37$)"),
         (a_s6, C_GREEN,"-",  r"N=5 stab. FC-WB-ADER ($c_6=7/4320,\ Y_{\mathrm{im}}=2.28$)"),
     ]
@@ -801,6 +802,436 @@ def make_fig9():
     save_fig(fig, "fig9_coupled_gl_weakening_and_bimaterial")
 
 
+def make_fig10():
+    g5 = json.load(open(os.path.join(R2D, "g5_coupled_gl_and_bimaterial.json")))
+    t5 = json.load(open(os.path.join(R3D, "test5_coupled_gl_3d.json")))
+
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(13.8, 4.35))
+
+    # Panel (a): 2D Unstructured 2:1 LTS Rate-and-State Friction Aging vs. Slip Law (N=3, 4, 5)
+    dt_rel = np.array([1.0, 0.5, 0.25, 0.125])
+    rsf_ag = g5["part_c_rsf_universality"]["convergence_lts2"]["rsf_aging"]
+    rsf_sl = g5["part_c_rsf_universality"]["convergence_lts2"]["rsf_slip"]
+
+    ax1.loglog(dt_rel, rsf_sl["N5"]["modes"]["frozen_fwd"]["errs_joint"], "s--", color=C_RED, lw=1.5, ms=4.5,
+               label=f"RSF-Slip frozen_fwd (O{rsf_sl['N5']['modes']['frozen_fwd']['finest_order_joint']:.2f})")
+    ax1.loglog(dt_rel, rsf_ag["N5"]["modes"]["frozen_fwd"]["errs_joint"], "s:", color="#E66101", lw=1.3, ms=4.5, mfc="white",
+               label=f"RSF-Aging frozen_fwd (O{rsf_ag['N5']['modes']['frozen_fwd']['finest_order_joint']:.2f})")
+    ax1.loglog(dt_rel, rsf_sl["N5"]["modes"]["frozen_gl"]["errs_joint"], "d--", color=C_GOLD, lw=1.5, ms=4.5,
+               label=f"RSF-Slip frozen_gl (O{rsf_sl['N5']['modes']['frozen_gl']['finest_order_joint']:.2f})")
+    ax1.loglog(dt_rel, rsf_ag["N5"]["modes"]["frozen_gl"]["errs_joint"], "d:", color="#B38600", lw=1.3, ms=4.5, mfc="white",
+               label=f"RSF-Aging frozen_gl (O{rsf_ag['N5']['modes']['frozen_gl']['finest_order_joint']:.2f})")
+
+    cols_n = {3: C_BLUE, 4: C_PURPLE, 5: C_GREEN}
+    marks_n = {3: "o", 4: "^", 5: "v"}
+    for N in (3, 4, 5):
+        ea = rsf_ag[f"N{N}"]["modes"]["coupled_gl"]["errs_joint"]
+        ra = rsf_ag[f"N{N}"]["modes"]["coupled_gl"]["finest_order_joint"]
+        ax1.loglog(dt_rel, ea, f"{marks_n[N]}-", color=cols_n[N], lw=2.0, ms=5.5,
+                   label=f"RSF-Aging coupled N={N} (O{ra:.2f})")
+        es = rsf_sl[f"N{N}"]["modes"]["coupled_gl"]["errs_joint"]
+        rs = rsf_sl[f"N{N}"]["modes"]["coupled_gl"]["finest_order_joint"]
+        ax1.loglog(dt_rel, es, f"{marks_n[N]}--", color=cols_n[N], lw=1.1, ms=7.2, mfc="none", mew=1.25,
+                   label=f"RSF-Slip coupled N={N} (O{rs:.2f})")
+
+    ax1.invert_xaxis()
+    ax1.set_xticks([1.0, 0.5, 0.25, 0.125])
+    ax1.set_xticklabels(["1", "1/2", "1/4", "1/8"])
+    ax1.xaxis.set_minor_formatter(plt.NullFormatter())
+    ax1.set_ylim(1e-15, 5e-3)
+    ax1.set_xlabel(r"Normalized macrostep $\Delta t / \Delta t_{\max}$ (refining $\rightarrow$)")
+    ax1.set_ylabel(r"Joint $(q, D, \psi)$ relative $L^2$ error")
+    ax1.set_title("(a) 2D 2:1 LTS RSF Aging & Slip Laws")
+    ax1.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=5.1, ncol=2,
+               columnspacing=0.65, handlelength=1.8)
+
+    # Panel (b): 3D NVIDIA A100 Oblique RSF-Aging Work-Precision Pareto Diagram (2:1 LTS)
+    lts3d_rsf = {c["N"]: c["fault_modes"] for c in t5["cases"] if c["mode_ts"] == "lts2_rsf_aging"}
+    n_macros = np.array([4, 8, 16, 32], dtype=float)
+    kpred_map = {3: 3, 4: 5, 5: 6}
+
+    def fault_evals(N, fm):
+        kp = kpred_map[N]
+        qt = N + 1
+        # Fine cluster takes 2 substeps per macrostep; frozen_fwd evaluates 1 + Qt, collocation evaluates 1 + (N+3)*Qt
+        per_sub = 1 + qt if fm == "frozen_fwd" else (1 + (N + 3) * qt)
+        if fm == "coupled_gl":
+            per_sub = kp + (N + 3) * qt
+        return n_macros * 2.0 * per_sub
+
+    ax2.loglog(fault_evals(5, "frozen_fwd"), lts3d_rsf[5]["frozen_fwd"]["errs_joint"], "s--", color=C_RED, lw=1.7, ms=5.0,
+               label="frozen_fwd N=5 (O1.36)")
+    ax2.loglog(fault_evals(5, "frozen_gl"), lts3d_rsf[5]["frozen_gl"]["errs_joint"], "d--", color=C_GOLD, lw=1.7, ms=5.0,
+               label="frozen_gl N=5 (O2.01)")
+    for N in (3, 4, 5):
+        ax2.loglog(fault_evals(N, "coupled_gl"), lts3d_rsf[N]["coupled_gl"]["errs_joint"], f"{marks_n[N]}-",
+                   color=cols_n[N], lw=2.1, ms=5.8,
+                   label=f"coupled_gl N={N} (O{lts3d_rsf[N]['coupled_gl']['finest_order']:.2f})")
+
+    ax2.annotate("3.65e8x lower error\nat N=5 (4.69e-14)\n3D RK3 check: 1.24e-11",
+                 xy=(fault_evals(5, "coupled_gl")[-1], lts3d_rsf[5]["coupled_gl"]["errs_joint"][-1]),
+                 xytext=(1.8e2, 4e-13),
+                 arrowprops=dict(arrowstyle="->", color="#004D40", lw=1.2),
+                 fontsize=6.8, color="#004D40", fontweight="bold",
+                 bbox=dict(boxstyle="round,pad=0.28", facecolor="#eefaf3", edgecolor=C_GREEN, alpha=0.95))
+    ax2.set_ylim(1e-14, 5e-3)
+    ax2.set_xlabel("Cumulative fault Riemann / jet evaluations")
+    ax2.set_ylabel(r"3D joint $(q, D, \psi)$ relative $L^2$ error")
+    ax2.set_title("(b) 3D A100 RSF-Aging Work–Precision (2:1 LTS)")
+    ax2.legend(loc="upper right", frameon=True, framealpha=0.94, fontsize=6.4)
+
+    # Panel (c): Quasi-Static Post-Arrest RSF Creep & Discontinuous Elastic Stress Drift (1:2:4 LTS, K=366)
+    qs = g5["part_c_rsf_universality"]["quasistatic_spurious_afterslip"]
+    cats_c = ["Slip Err\n(N=3)", "Slip Err\n(N=5)", "Stress Err\n(N=3)", "Stress Err\n(N=5)"]
+    v_up_c = [
+        qs["N3"]["max_slip_err_upwind_lts4"],
+        qs["N5"]["max_slip_err_upwind_lts4"],
+        qs["N3"]["rel_stress_err_upwind_lts4"],
+        qs["N5"]["rel_stress_err_upwind_lts4"],
+    ]
+    v_wb_c = [
+        qs["N3"]["max_slip_err_fc_wb_lts4"],
+        qs["N5"]["max_slip_err_fc_wb_lts4"],
+        qs["N3"]["rel_stress_err_fc_wb_lts4"],
+        qs["N5"]["rel_stress_err_fc_wb_lts4"],
+    ]
+    xc = np.arange(len(cats_c))
+    wc = 0.34
+    ax3.bar(xc - wc / 2, v_up_c, width=wc, color=C_RED, label="upwind + local_ck (1:2:4 LTS)")
+    ax3.bar(xc + wc / 2, v_wb_c, width=wc, color=C_GREEN, label="FC-WB-ADER-LTS (coupled_gl)")
+    for i in range(4):
+        ax3.text(xc[i] - wc / 2, v_up_c[i] * 2.3, f"{v_up_c[i]:.1e}", ha="center", va="bottom",
+                 fontsize=6.3, color="#992200", fontweight="bold", rotation=90)
+        ax3.text(xc[i] + wc / 2, v_wb_c[i] * 2.5, f"{v_wb_c[i]:.1e}", ha="center", va="bottom",
+                 fontsize=6.3, color="#004D40", fontweight="bold", rotation=90)
+    ax3.set_yscale("log")
+    ax3.set_ylim(1e-21, 5e6)
+    ax3.set_xticks(xc)
+    ax3.set_xticklabels(cats_c, fontsize=7.8)
+    ax3.set_ylabel("Error vs. exact RK4 physical creep (log)")
+    ax3.set_title("(c) Quasi-Static RSF Creep & Stress (1:2:4 LTS)")
+    ax3.legend(loc="upper right", frameon=True, framealpha=0.95, fontsize=6.4)
+    ax3.text(0.03, 0.72,
+             "upwind inflates RSF creep +30–48%\n"
+             "FC-WB suppresses:\n"
+             "  slip err: 1.4–1.5e11x\n"
+             "  stress err: 9.6e10–4.1e12x",
+             transform=ax3.transAxes, fontsize=6.2, color="#004D40", fontweight="bold",
+             bbox=dict(boxstyle="round,pad=0.25", facecolor="#eefaf3", edgecolor=C_GREEN, alpha=0.95))
+
+    fig.tight_layout()
+    save_fig(fig, "fig10_rsf_universality_and_quasistatic_afterslip")
+
+
+def make_fig11():
+    d = np.load(os.path.join(R3D, "tpv5_3d_rupture_plot_data.npz"))
+    cmp = json.load(open(os.path.join(R3D, "tpv5_3d_gts010_comparison_summary.json")))
+
+    x_km = d["fault_x"] / 1000.0
+    z_km = d["fault_z"] / 1000.0
+    active = d["mus"] < 100.0
+    D_fc = d["tpv5_h500_wb_fc_ader_lts_cfl038__final_D"]
+    D_up = d["tpv5_h500_upwind_local_ck_lts_cfl038__final_D"]
+    D_gt = d["tpv5_h500_wb_local_ck_gts_cfl010__final_D"]
+
+    fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(13.2, 8.1))
+
+    # Panel (a): 3D TPV5 Final Slip of upwind + local_ck (exposing 14.11 m edge spikes)
+    sc1 = ax1.scatter(x_km[active], z_km[active], c=D_up[active], s=2.2,
+                      cmap="magma", vmin=0.0, vmax=10.0, rasterized=True)
+    cb1 = fig.colorbar(sc1, ax=ax1, pad=0.02, shrink=0.92)
+    cb1.set_label("Final slip $D_{\\mathrm{upwind}}(x,z,30\\,\\mathrm{s})$ (m)")
+    for (x0, x1, z0, z1, col) in [
+        (-1.5, 1.5, -9.0, -6.0, "cyan"),
+        (6.0, 9.0, -9.0, -6.0, "#ffdd55"),
+        (-9.0, -6.0, -9.0, -6.0, "#ffdd55"),
+    ]:
+        ax1.plot([x0, x1, x1, x0, x0], [z0, z0, z1, z1, z0], color=col, lw=1.0, ls="--")
+    ax1.set_xlim(-15.5, 15.5)
+    ax1.set_ylim(-15.5, 0.3)
+    ax1.set_xlabel("Along-strike $x$ (km)")
+    ax1.set_ylabel("Depth $z$ (km)")
+    ax1.set_title("(a) 3D TPV5 Final Slip: upwind + local_ck (30 s, 5-cl LTS)")
+    ax1.text(0.03, 0.06,
+             "Spurious stress-jump edge spikes:\n"
+             "  max D = 14.11 m (vs 5.72 m physical)\n"
+             "  RMS err = 0.655 m | M0 inflated +4.20%",
+             transform=ax1.transAxes, fontsize=7.4, color="white",
+             bbox=dict(boxstyle="round,pad=0.3", facecolor="#331111", edgecolor=C_RED, alpha=0.88))
+
+    # Panel (b): Spatial Pointwise Difference |D_FC-LTS - D_GTS,0.10| across all 41,837 active nodes
+    diff_fc = np.maximum(np.abs(D_fc[active] - D_gt[active]), 1e-6)
+    sc2 = ax2.scatter(x_km[active], z_km[active], c=diff_fc, s=2.2,
+                      norm=LogNorm(vmin=1e-6, vmax=1e-2), cmap="viridis", rasterized=True)
+    cb2 = fig.colorbar(sc2, ax=ax2, pad=0.02, shrink=0.92)
+    cb2.set_label(r"$|D_{\mathrm{FC\text{-}LTS}} - D_{\mathrm{GTS},0.10}|$ (m, log)")
+    for (x0, x1, z0, z1, col) in [
+        (-1.5, 1.5, -9.0, -6.0, "white"),
+        (6.0, 9.0, -9.0, -6.0, "#ffdd55"),
+        (-9.0, -6.0, -9.0, -6.0, "#ffdd55"),
+    ]:
+        ax2.plot([x0, x1, x1, x0, x0], [z0, z0, z1, z1, z0], color=col, lw=0.95, ls="--")
+    ax2.set_xlim(-15.5, 15.5)
+    ax2.set_ylim(-15.5, 0.3)
+    ax2.set_xlabel("Along-strike $x$ (km)")
+    ax2.set_ylabel("Depth $z$ (km)")
+    ax2.set_title("(b) Pointwise Slip Diff: FC-WB-ADER-LTS vs. GTS C=0.10")
+    ax2.text(0.03, 0.06,
+             f"41,837 active fault nodes:\n"
+             f"  RMS diff = {cmp['fc_vs_gts010']['rms_diff_m']:.2e} m (0.0022% rel. L2)\n"
+             f"  M0 diff = 0.0016% | 7.01x faster (429 s vs 3,011 s)",
+             transform=ax2.transAxes, fontsize=7.4, color="white",
+             bbox=dict(boxstyle="round,pad=0.3", facecolor="#0d2b24", edgecolor=C_GREEN, alpha=0.88))
+
+    def binned_profile(coord, vals, bins):
+        idx = np.digitize(coord, bins) - 1
+        xc_out, ym_out = [], []
+        for b in range(len(bins) - 1):
+            m = idx == b
+            if np.any(m):
+                xc_out.append(0.5 * (bins[b] + bins[b + 1]))
+                ym_out.append(float(np.mean(vals[m])))
+        return np.array(xc_out), np.array(ym_out)
+
+    # Panel (c): Along-strike transect at hypocentral depth z = -7.5 km
+    mask_z = active & (np.abs(z_km + 7.5) <= 0.24)
+    xbins = np.linspace(-15.0, 15.0, 121)
+    xs_gt, ys_gt = binned_profile(x_km[mask_z], D_gt[mask_z], xbins)
+    xs_fc, ys_fc = binned_profile(x_km[mask_z], D_fc[mask_z], xbins)
+    xs_up, ys_up = binned_profile(x_km[mask_z], D_up[mask_z], xbins)
+
+    ax3.plot(xs_up, ys_up, color=C_RED, lw=1.6, label="upwind + local_ck (5-cl LTS, jagged barrier overshoot)")
+    ax3.plot(xs_gt, ys_gt, color="black", lw=2.5, label="GTS CFL=0.10 reference (3,011 s)")
+    ax3.plot(xs_fc, ys_fc, color=C_GREEN, ls="--", lw=2.0, label="FC-WB-ADER-LTS (429 s, overlays ref)")
+    for xv in (-9.0, -6.0, -1.5, 1.5, 6.0, 9.0):
+        ax3.axvline(xv, color=C_GRAY, ls=":", lw=0.8, alpha=0.65)
+    ax3.text(-7.5, 6.45, "High-stress\n(78 MPa)", ha="center", fontsize=7.2, color="#444444")
+    ax3.text(0.0, 6.45, "Nucleation\n(81.6 MPa)", ha="center", fontsize=7.2, color="#444444")
+    ax3.text(7.5, 6.45, "Low-stress\n(62 MPa)", ha="center", fontsize=7.2, color="#444444")
+    ax3.set_xlim(-15.2, 15.2)
+    ax3.set_ylim(-0.2, 7.4)
+    ax3.set_xlabel("Along-strike $x$ at hypocentral depth $z = -7.5\\,\\mathrm{km}$ (km)")
+    ax3.set_ylabel("Final slip $D(x, -7.5\\,\\mathrm{km}, 30\\,\\mathrm{s})$ (m)")
+    ax3.set_title("(c) Along-Strike Slip Transect ($z = -7.5$ km)")
+    ax3.legend(loc="lower center", frameon=True, framealpha=0.94, fontsize=7.2)
+
+    # Panel (d): Down-dip transects at x = 0 km (nucleation) & x = -7.5 km (78 MPa patch)
+    zbins = np.linspace(-15.0, 0.0, 61)
+    m_x0 = active & (np.abs(x_km - 0.0) <= 0.25)
+    m_x7 = active & (np.abs(x_km + 7.5) <= 0.25)
+
+    z0_gt, d0_gt = binned_profile(z_km[m_x0], D_gt[m_x0], zbins)
+    z0_fc, d0_fc = binned_profile(z_km[m_x0], D_fc[m_x0], zbins)
+    z0_up, d0_up = binned_profile(z_km[m_x0], D_up[m_x0], zbins)
+    z7_gt, d7_gt = binned_profile(z_km[m_x7], D_gt[m_x7], zbins)
+    z7_fc, d7_fc = binned_profile(z_km[m_x7], D_fc[m_x7], zbins)
+    z7_up, d7_up = binned_profile(z_km[m_x7], D_up[m_x7], zbins)
+
+    ax4.plot(d0_up, z0_up, color=C_RED, lw=1.6, ls="-", label="upwind ($x=0$ km)")
+    ax4.plot(d0_gt, z0_gt, color="black", lw=2.5, label="GTS C=0.10 ($x=0$ km)")
+    ax4.plot(d0_fc, z0_fc, color=C_GREEN, ls="--", lw=2.0, label="FC-WB-ADER-LTS ($x=0$ km)")
+    ax4.plot(d7_up, z7_up, color=C_GOLD, lw=1.5, ls="-.", label="upwind ($x=-7.5$ km)")
+    ax4.plot(d7_gt, z7_gt, color=C_BLUE, lw=2.1, alpha=0.85, label="GTS C=0.10 ($x=-7.5$ km)")
+    ax4.plot(d7_fc, z7_fc, color="#44EEBB", ls=":", lw=2.0, label="FC-WB-ADER-LTS ($x=-7.5$ km)")
+    ax4.axhline(-6.0, color=C_GRAY, ls=":", lw=0.8, alpha=0.6)
+    ax4.axhline(-9.0, color=C_GRAY, ls=":", lw=0.8, alpha=0.6)
+    ax4.set_xlim(-0.2, 8.8)
+    ax4.set_ylim(-15.2, 0.3)
+    ax4.set_xlabel("Final slip $D(x, z, 30\\,\\mathrm{s})$ (m)")
+    ax4.set_ylabel("Depth $z$ (km)")
+    ax4.set_title("(d) Down-Dip Slip Transects ($x = 0$ & $-7.5$ km)")
+    ax4.legend(loc="lower right", frameon=True, framealpha=0.93, fontsize=7.0, ncol=2)
+
+    fig.tight_layout()
+    save_fig(fig, "fig11_3d_tpv5_spatial_fault_and_transects")
+
+
+def make_fig12():
+    d = np.load(os.path.join(R3D, "tpv5_3d_rupture_plot_data.npz"))
+    sb = json.load(open(os.path.join(R3D, "test4_speedup_bench_3d.json")))
+
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(13.8, 4.35))
+
+    # Panel (a): 5-Cluster (1:2:4:8:16) Element Share vs. Subcycled Stage-Evaluation Share
+    h500 = np.array(sb["gpu_lts_vs_gts_and_cfl"][0]["cluster_counts"], dtype=float)
+    h300 = np.array(sb["gpu_lts_vs_gts_and_cfl"][3]["cluster_counts"], dtype=float)
+    sub_mult = np.array([16.0, 8.0, 4.0, 2.0, 1.0])
+    elem_pct_500 = 100.0 * h500 / h500.sum()
+    work_pct_500 = 100.0 * (h500 * sub_mult) / np.sum(h500 * sub_mult)
+    elem_pct_300 = 100.0 * h300 / h300.sum()
+    work_pct_300 = 100.0 * (h300 * sub_mult) / np.sum(h300 * sub_mult)
+
+    cl_lbls = ["Cl 0\n(1x dt)", "Cl 1\n(2x dt)", "Cl 2\n(4x dt)", "Cl 3\n(8x dt)", "Cl 4\n(16x dt)"]
+    x = np.arange(5)
+    w = 0.20
+    ax1.bar(x - 1.5 * w, elem_pct_500, width=w, color=C_BLUE, label="h500 Elem % (116k)")
+    ax1.bar(x - 0.5 * w, work_pct_500, width=w, color=C_GREEN, label="h500 Stage Work %")
+    ax1.bar(x + 0.5 * w, elem_pct_300, width=w, color=C_PURPLE, alpha=0.85, label="h300 Elem % (300k)")
+    ax1.bar(x + 1.5 * w, work_pct_300, width=w, color=C_GOLD, alpha=0.90, label="h300 Stage Work %")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(cl_lbls, fontsize=7.6)
+    ax1.set_ylim(0, 62)
+    ax1.set_ylabel("Percentage of mesh / macrostep work (%)")
+    ax1.set_title("(a) 5-Cluster (1:2:4:8:16) LTS Workload")
+    ax1.legend(loc="upper right", frameon=True, framealpha=0.94, fontsize=6.5)
+    ax1.text(0.54, 0.44,
+             "Theoretical LTS savings:\n"
+             "  h500: R_th = 3.02x\n"
+             "  h300: R_th = 2.32x\n"
+             "Only 9.3% (h500) in Cl 0!",
+             transform=ax1.transAxes, fontsize=6.4, color="#004D40", fontweight="bold",
+             bbox=dict(boxstyle="round,pad=0.24", facecolor="#eefaf3", edgecolor=C_GREEN, alpha=0.95))
+
+    # Panel (b): 30 s 3D Elastic Energy History E(t) across all 4 5-cluster LTS runs
+    t_fc = d["tpv5_h500_wb_fc_ader_lts_cfl038__hist_t"]
+    E_fc = np.maximum(d["tpv5_h500_wb_fc_ader_lts_cfl038__hist_energy"], 1e8)
+    t_up = d["tpv5_h500_upwind_local_ck_lts_cfl038__hist_t"]
+    E_up = np.maximum(d["tpv5_h500_upwind_local_ck_lts_cfl038__hist_energy"], 1e8)
+    t_ck = d["tpv5_h500_wb_local_ck_lts_cfl038__hist_t"]
+    E_ck = np.maximum(d["tpv5_h500_wb_local_ck_lts_cfl038__hist_energy"], 1e8)
+    t_lg = d["tpv5_h500_wb_lagged_v3_lts_cfl038__hist_t"]
+    E_lg = np.maximum(d["tpv5_h500_wb_lagged_v3_lts_cfl038__hist_energy"], 1e8)
+
+    ax2.semilogy(t_up, E_up, color=C_RED, lw=1.7, label="upwind + local_ck (residual creep)")
+    ax2.semilogy(t_ck, E_ck, color=C_GOLD, ls="--", lw=1.8, label="wb + local_ck (BLOWUP 2.54 s)")
+    ax2.semilogy(t_lg, E_lg, color=C_PURPLE, ls=":", lw=2.0, label="lagged + eps (BLOWUP 0.305 s)")
+    ax2.semilogy(t_fc, E_fc, color=C_GREEN, lw=2.1, label="FC-WB-ADER-LTS (smooth decay)")
+    ax2.scatter([t_ck[-1]], [E_ck[-1]], color=C_GOLD, marker="X", s=55, zorder=5)
+    ax2.scatter([t_lg[-1]], [E_lg[-1]], color=C_PURPLE, marker="X", s=55, zorder=5)
+    ax2.set_xlim(0, 30.5)
+    ax2.set_ylim(1e12, 1e24)
+    ax2.set_xlabel("Physical time $t$ (s)")
+    ax2.set_ylabel("3D volume elastic wave energy $E(t)$ (J)")
+    ax2.set_title("(b) 30 s 3D Wavefield Energy Evolution")
+    ax2.legend(loc="upper right", frameon=True, framealpha=0.94, fontsize=6.6)
+
+    # Panel (c): 30 s Peak Slip Trajectory max D(t) & A100 FP64 Throughput / VRAM Summary
+    D_t_fc = d["tpv5_h500_wb_fc_ader_lts_cfl038__hist_maxD"]
+    D_t_up = d["tpv5_h500_upwind_local_ck_lts_cfl038__hist_maxD"]
+    D_gt_max = float(np.max(d["tpv5_h500_wb_local_ck_gts_cfl010__final_D"]))
+
+    ax3.plot(t_up, D_t_up, color=C_RED, lw=1.8, label="upwind + local_ck (spikes 14.11 m)")
+    ax3.plot(t_fc, D_t_fc, color=C_GREEN, lw=2.2, label="FC-WB-ADER-LTS (locks 5.7215 m)")
+    ax3.axhline(D_gt_max, color="black", ls=":", lw=1.2, label=f"GTS C=0.10 final ({D_gt_max:.4f} m)")
+    ax3.axvspan(20.0, 30.0, color="#eefaf3", alpha=0.75, zorder=0)
+    ax3.text(25.0, 1.3, "Post-arrest window\n(20–30 s):\nFC-LTS dD = 0.0 m", ha="center",
+             fontsize=6.8, color="#004D40", fontweight="bold")
+    ax3.text(0.39, 0.54,
+             "1x NVIDIA A100 FP64 Scaling:\n"
+             "  O4 (20.9M): 3.48 GDOF/s (1.07 GiB)\n"
+             "  O5 (36.6M): 1.91 GDOF/s (2.36 GiB)\n"
+             "  O6 (58.5M): 1.34 GDOF/s (4.17 GiB)\n"
+             "  h300 O5 (94.6M): 6.08 GiB VRAM",
+             transform=ax3.transAxes, fontsize=6.2, color="#1b2430",
+             bbox=dict(boxstyle="round,pad=0.25", facecolor="#f6f8fa", edgecolor=C_BLUE, alpha=0.96))
+    ax3.set_xlim(0, 30.5)
+    ax3.set_ylim(0, 15.2)
+    ax3.set_xlabel("Physical time $t$ (s)")
+    ax3.set_ylabel(r"Cumulative peak fault slip $\max D(t)$ (m)")
+    ax3.set_title("(c) Peak Slip Lock-In & A100 Scaling")
+    ax3.legend(loc="upper left", frameon=True, framealpha=0.94, fontsize=6.6)
+
+    fig.tight_layout()
+    save_fig(fig, "fig12_3d_tpv5_energetics_and_clusters")
+
+
+def make_fig13():
+    fig, ax = plt.subplots(figsize=(13.6, 5.4))
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 66)
+    ax.axis("off")
+
+    def draw_box(x, y, w, h, title, body, fc, ec, title_col="#1b2430"):
+        box = FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.6,rounding_size=1.2",
+                             facecolor=fc, edgecolor=ec, linewidth=1.6)
+        ax.add_patch(box)
+        ax.text(x + w * 0.5, y + h - 2.3, title, ha="center", va="top",
+                fontsize=8.6, fontweight="bold", color=title_col)
+        ax.text(x + w * 0.5, y + h - 5.2, body, ha="center", va="top",
+                fontsize=7.3, color="#222222", linespacing=1.32)
+
+    def draw_arrow(x0, y0, x1, y1, col):
+        arr = FancyArrowPatch((x0, y0), (x1, y1), arrowstyle="-|>,head_length=5,head_width=3.2",
+                              color=col, linewidth=1.6)
+        ax.add_patch(arr)
+
+    # Outer column containers (wide central channel so "Paradigm Shift" has crisp margins)
+    left_frame = FancyBboxPatch((0.8, 1.2), 45.2, 63.0, boxstyle="round,pad=0.4,rounding_size=1.4",
+                                facecolor="#fffaf6", edgecolor=C_RED, linewidth=1.8, linestyle="--")
+    right_frame = FancyBboxPatch((54.0, 1.2), 45.2, 63.0, boxstyle="round,pad=0.4,rounding_size=1.4",
+                                 facecolor="#f4fbf8", edgecolor=C_GREEN, linewidth=1.9)
+    ax.add_patch(left_frame)
+    ax.add_patch(right_frame)
+
+    ax.text(23.4, 62.6, "Classical Element-Local CK ADER-DG-LTS", ha="center", va="top",
+            fontsize=10.1, fontweight="bold", color="#992200")
+    ax.text(23.4, 59.5, "(Optimal for upwind flux; three walls arise under WB alpha_sigma = 0)",
+            ha="center", va="top", fontsize=7.4, style="italic", color="#664422")
+
+    ax.text(76.6, 62.6, "Proposed FC-WB-ADER-LTS (coupled_gl, eps = 0)", ha="center", va="top",
+            fontsize=10.1, fontweight="bold", color="#004D40")
+    ax.text(76.6, 59.5, "(Independent full-operator time integration & universal fault coupling)",
+            ha="center", va="top", fontsize=7.4, style="italic", color="#115544")
+
+    # Left column boxes (4 stacked)
+    draw_box(2.6, 45.2, 41.6, 11.4,
+             "1. Upwind Interior Face Flux (alpha_v = 1, alpha_sigma = 1)",
+             "Optimal for pure waves, but penalizes static traction jumps [s_n] != 0.\n"
+             "On non-aligned triangles/tets, diffuses static fault stress -> spurious creep.",
+             "#fff2e6", C_RED, "#992200")
+    draw_box(2.6, 31.2, 41.6, 11.4,
+             "2. Element-Local CK Predictor: d^(k) = L_loc^k q^n",
+             "Omits face lifts in stages k >= 1. Under WB (alpha_sigma = 0),\n"
+             "L_loc q_s != 0 -> O(dt^2) static drift & unconditional Bloch blowup.",
+             "#fff2e6", C_GOLD, "#885500")
+    draw_box(2.6, 17.2, 41.6, 11.4,
+             "3. Standard Taylor Weights (1/k!) or Global Volume Damping",
+             "M = 5, 6 Taylor polynomials satisfy |P_M^Tay(iy)| > 1 -> O5/O6 blowup.\n"
+             "Global damping (eps > 0) blows up coarse LTS clusters (Gamma*dt_l = 2^l).",
+             "#fff2e6", C_GOLD, "#885500")
+    draw_box(2.6, 3.2, 41.6, 11.4,
+             "4. Frozen-State Predictor + Forward-Sum Fault Update",
+             "Freezing fault strength S(theta^n) in stages k >= 2 drops active\n"
+             "weakening & RSF accuracy to 1st order (frozen_fwd) or 2nd (frozen_gl).",
+             "#ffe8e0", C_RED, "#992200")
+
+    for y_top in (45.0, 31.0, 17.0):
+        draw_arrow(23.4, y_top, 23.4, y_top - 2.3, C_RED)
+
+    # Right column boxes (4 stacked)
+    draw_box(55.8, 45.2, 41.6, 11.4,
+             "Theorem 1: Dual Bimaterial WB + Stage-Synchronous LTS",
+             "alpha_v = 1, alpha_sigma = 0 (Z- != Z+) with exact dE/dt <= 0 (err 0.00).\n"
+             "Recursive d^(k) = L_WB,lin d^(k-1) + 2^L Taylor LTS buffers -> ~1e-16 eq.",
+             "#e6f7f1", C_GREEN, "#004D40")
+    draw_box(55.8, 31.2, 41.6, 11.4,
+             "Theorem 2: Exact Imaginary-Axis Weights (eps = 0)",
+             "One-extra-stage closed-form weights: c5 = 2/125 (O5), c6 = 7/4320 (O6).\n"
+             "Strict max|lambda|-1 = 2.22e-16 up to CFL = 0.50 with ZERO damping.",
+             "#e6f2fa", C_BLUE, "#004477")
+    draw_box(55.8, 17.2, 41.6, 11.4,
+             "Theorem 3: Friction-Universal Implicit Jet + A^GL Collocation",
+             "Closed-form linear V_[r] jet (k >= 2) + Q_t = N+1 Gauss-Legendre Picard.\n"
+             "Restores O4-O6 across LSW & RSF Aging/Slip down to 4.69e-14 (3D GPU).",
+             "#eef0fa", C_PURPLE, "#551133")
+    draw_box(55.8, 3.2, 41.6, 11.4,
+             "Clean-Room 2D & 3D NVIDIA A100 Verification (wb_ader3d_gpu)",
+             "30 s 3D SCEC TPV5 (116k tets, 5-cl LTS): 7.16 min (7.01x vs GTS C=0.10),\n"
+             "8.16e-5 m RMS (8,028x better than upwind), 0.0 m creep, 41-45x vs 48c CPU.",
+             "#e6f7f1", C_GREEN, "#004D40")
+
+    for y_top in (45.0, 31.0, 17.0):
+        draw_arrow(76.6, y_top, 76.6, y_top - 2.3, C_GREEN)
+
+    # Central horizontal contrast arrow
+    draw_arrow(46.6, 33.0, 53.4, 33.0, "#222222")
+    ax.text(50.0, 35.6, "Paradigm\nShift", ha="center", va="bottom",
+            fontsize=7.3, fontweight="bold", color="#222222")
+
+    fig.tight_layout()
+    save_fig(fig, "fig13_architectural_paradigm_comparison")
+
+
 if __name__ == "__main__":
     make_fig1()
     make_fig2()
@@ -811,4 +1242,8 @@ if __name__ == "__main__":
     make_fig7()
     make_fig8()
     make_fig9()
-    print("ALL 9 PAPER II FIGURES GENERATED SUCCESSFULLY.")
+    make_fig10()
+    make_fig11()
+    make_fig12()
+    make_fig13()
+    print("ALL 13 PAPER II FIGURES GENERATED SUCCESSFULLY.")
