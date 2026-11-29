@@ -1163,15 +1163,15 @@ def make_fig13():
     ax.add_patch(left_frame)
     ax.add_patch(right_frame)
 
-    ax.text(23.4, 62.6, "Classical Element-Local CK ADER-DG-LTS", ha="center", va="top",
+    ax.text(23.4, 62.6, "Axis A: Element-Local CK ADER-DG-LTS", ha="center", va="top",
             fontsize=10.1, fontweight="bold", color="#992200")
-    ax.text(23.4, 59.5, "(Optimal for upwind flux; three walls arise under WB alpha_sigma = 0)",
-            ha="center", va="top", fontsize=7.4, style="italic", color="#664422")
+    ax.text(23.4, 59.5, "(Zero-predictor-communication wave paradigm; requires alpha_sigma > 0)",
+            ha="center", va="top", fontsize=7.3, style="italic", color="#664422")
 
-    ax.text(76.6, 62.6, "Proposed FC-WB-ADER-LTS (coupled_gl, eps = 0)", ha="center", va="top",
+    ax.text(76.6, 62.6, "Axis B: Orthogonal FC-WB-ADER-LTS (This Work)", ha="center", va="top",
             fontsize=10.1, fontweight="bold", color="#004D40")
-    ax.text(76.6, 59.5, "(Independent full-operator time integration & universal fault coupling)",
-            ha="center", va="top", fontsize=7.4, style="italic", color="#115544")
+    ax.text(76.6, 59.5, "(Stage-synchronous full-operator & universal fault-jet paradigm; alpha_sigma = 0, eps = 0)",
+            ha="center", va="top", fontsize=7.0, style="italic", color="#115544")
 
     # Left column boxes (4 stacked)
     draw_box(2.6, 45.2, 41.6, 11.4,
@@ -1223,10 +1223,12 @@ def make_fig13():
     for y_top in (45.0, 31.0, 17.0):
         draw_arrow(76.6, y_top, 76.6, y_top - 2.3, C_GREEN)
 
-    # Central horizontal contrast arrow
-    draw_arrow(46.6, 33.0, 53.4, 33.0, "#222222")
-    ax.text(50.0, 35.6, "Paradigm\nShift", ha="center", va="bottom",
-            fontsize=7.3, fontweight="bold", color="#222222")
+    # Central double-headed arrow emphasizing two orthogonal, complementary design axes
+    arr_mid = FancyArrowPatch((46.5, 33.0), (53.5, 33.0), arrowstyle="<|-|>,head_length=4.5,head_width=3.0",
+                              color="#222222", linewidth=1.6)
+    ax.add_patch(arr_mid)
+    ax.text(50.0, 35.6, "Orthogonal\nDesign Axes", ha="center", va="bottom",
+            fontsize=7.2, fontweight="bold", color="#222222")
 
     fig.tight_layout()
     save_fig(fig, "fig13_architectural_paradigm_comparison")

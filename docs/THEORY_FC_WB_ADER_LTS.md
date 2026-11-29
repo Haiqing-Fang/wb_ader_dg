@@ -1,6 +1,8 @@
 # Full-Order Face-Coupled Well-Balanced ADER-DG (`FC-WB-ADER-LTS`), Imaginary-Axis Stabilized Predictor Weights ($\varepsilon = 0$), and Multi-Rate Flux-Buffer Local Time Stepping
 
-**Author:** Haiqing Fang (Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China; ORCID: 0009-0008-2800-3541) | **Release Date:** November 29, 2026
+**Author:** Haiqing Fang (Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China; ORCID: 0009-0008-2800-3541) | **Release Date:** November 29, 2026 (`v1.4.0-preprint`)
+
+> **Architectural Scope — Two Orthogonal Time-Integration Design Axes:** Classical element-local Cauchy–Kovalevskaya (CK) ADER-DG (**Axis A**) optimizes wave-propagation throughput by keeping the predictor strictly element-local (zero predictor halo exchanges) at the cost of requiring traction-jump dissipation ($\alpha_\sigma > 0$) for stability. `FC-WB-ADER-LTS` (**Axis B**, developed below) pursues the orthogonal full-operator design axis: exchanging $K_{\mathrm{pred}}$ face-coupled WB stages per step to achieve exact $O(10^{-16})$ preservation of arbitrary discontinuous static equilibria ($\alpha_\sigma = 0,\ \varepsilon \equiv 0$), closed-form imaginary-axis stability at Orders 4–6, and friction-law-universal $(N+1)$-th order nonlinear LSW/RSF accuracy across $2^L$ multi-rate LTS clusters.
 
 ---
 

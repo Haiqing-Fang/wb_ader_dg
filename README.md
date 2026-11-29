@@ -2,7 +2,7 @@
 
 **Author:** Haiqing Fang ([ORCID: 0009-0008-2800-3541](https://orcid.org/0009-0008-2800-3541))  
 **Affiliation:** Department of Earth and Space Sciences, Southern University of Science and Technology (SUSTech), Shenzhen 518055, China  
-**Version:** `v1.3-preprint` (November 29, 2026)  
+**Version:** `v1.4.0-preprint` (November 29, 2026)  
 **Project Website:** [https://haiqing-fang.github.io/wb_ader_dg/](https://haiqing-fang.github.io/wb_ader_dg/)
 
 ---
@@ -28,6 +28,21 @@ In dynamic earthquake rupture simulations, upwind numerical fluxes penalize both
 3. **Friction-Law-Universal $(N+1)$-th Order Active Nonlinear Accuracy (Theorem 3):** Pairs node-local implicit-function Cauchy-product Taylor-jet fault prediction with the exact $Q_t = N+1$ Gauss–Legendre spectral integration matrix ($A^{\mathrm{GL}}$) Picard collocation corrector (`coupled_gl`), overcoming the 1st- and 2nd-order active-sliding collapse of `frozen_fwd` and `frozen_gl` for **any smooth constitutive DAE** ($\tau_{\mathrm{lock}} - \eta_{\mathrm{rad}} V = \mathcal{T}(V, \bm{\theta}, \sigma_n)$, $\dot{\bm{\theta}} = \bm{\mathcal{G}}$ with $\eta_{\mathrm{rad}} + \partial_V \mathcal{T} > 0$). Achieves **Orders `4.03–4.08` ($N=3$), `5.05–5.14` ($N=4$), and `6.11–6.24` ($N=5$)** across linear/exponential slip-weakening AND regularized Dieterich–Ruina rate-and-state Aging and Slip laws (including 3D variable normal stress $\sigma_n(t)$ and rotating 3D rake $\bm{e}(t)$ in GTS and 2:1 LTS, reducing 3D error down to **`5.02e-14` for LSW (`2.09e9×` gain)** and **`4.69e-14` for RSF-Aging (`3.65e8×` gain)**, plus **`1.4e11×–1.5e11×` lower quasi-static RSF slip error** and **`9.6e10×–4.1e12×` lower stress error** vs. `upwind`) while leaving Theorems 1–2 identically invariant.
 4. **Full 30 s 3D SCEC TPV5 Dynamic Rupture under 5-Cluster Tetrahedral LTS (`116,142` Tets, `20.9M` FP64 DOFs, Exact Zero Post-Arrest Creep & `7.01×` Reference Validation):** On a graded 3D unstructured tetrahedral TPV5 mesh (`1:2:4:8:16` LTS, `CFL = 0.38`), `wb + lagged + global_eps` blows up at $t = 0.305\,\mathrm{s}$, `wb + local_ck` blows up at $t = 2.541\,\mathrm{s}$, and `upwind + local_ck` produces localized stress-jump spikes (`14.11 m`), `0.655 m` RMS error (`+4.20%` seismic-moment inflation), and `0.811 m` (`9.31e4 m³` potency) of spurious post-arrest creep (`20–30 s`) across `1,795` fault nodes. **`FC-WB-ADER-LTS` ($\varepsilon \equiv 0$)** completes all `30.0 s` in **`429.4 s` (`7.16 min`, `1.07 GiB` VRAM on 1 NVIDIA A100)** — **`7.01×` faster** than the full 30 s `3,010.9 s` (`50.18 min`) `GTS CFL = 0.10` reference — matching all `41,837` active fault nodes to **`8.16e-5 m` RMS (`0.0022%` rel. $L^2$, `8,028×` more accurate than `upwind`)** and **`0.0016%` seismic moment ($M_0 = 4.9211\times 10^{19}$ vs. $4.9212\times 10^{19}\,\mathrm{N\cdot m}$)** with **exact `0.000000e+00 m` (`0.0 m³`) post-arrest creep over `20–30 s`**.
 5. **Three-Tier Multi-Rate LTS, Normal-CFL, and Native FP64 A100 GPU Speedup (`41.1×–44.5×` Combined Acceleration):** By simultaneously unlocking 5-cluster multi-rate LTS (`1.62×–2.60×` over GTS at identical CFL), normal Courant numbers (`4.98×–7.17×` end-to-end speedup over the small-CFL GTS fallback `CFL = 0.08–0.10`), and native FP64 CUDA execution (`7.45×–8.77×` over a dual-socket 48-core AMD EPYC 7F72 server, `218×–249×` over 1 core, verified to $\le 2.79\times 10^{-13}$ residual agreement), `FC-WB-ADER-LTS` reduces the `30 s` 3D TPV5 Order 4 simulation from **`5.05 hours`** (48-core CPU `CFL = 0.10` GTS) to **`7.16 minutes`** on a single A100 GPU.
+
+---
+
+## Two Orthogonal Time-Integration Design Axes (`Axis A` vs. `Axis B`)
+
+`FC-WB-ADER-LTS` is not an incremental patch to element-local Cauchy–Kovalevskaya (CK) ADER-DG; the two schemes occupy **orthogonal design axes** tailored to distinct physical objectives (Section 4.3, Table 1, and Figure 13 of the preprint):
+
+| Design Dimension | **Axis A: Element-Local CK ADER-DG-LTS** *(Classical Wave-Propagation Paradigm)* | **Axis B: `FC-WB-ADER-LTS` (This Work)** *(Exact Equilibrium-Preserving Full-Operator Paradigm)* |
+|---|---|---|
+| **Primary Design Goal** | Maximize wave-solver throughput with **zero predictor communication** (purely element-local CK tensor contractions) | Guarantee **exact discontinuous static equilibrium** ($\alpha_\sigma = 0, \varepsilon \equiv 0$) and **O4–O6 nonlinear LSW/RSF accuracy** under $2^L$ LTS |
+| **Interior Face Flux** | Upwind Godunov ($\alpha_v = 1, \alpha_\sigma = 1$) or small residual $\alpha_\sigma > 0$ damping | Strictly velocity-only Well-Balanced ($\alpha_v = 1, \alpha_\sigma = 0$) + dual bimaterial ($Z^- \neq Z^+$) WB flux |
+| **Predictor & LTS Interface** | Purely local CK ($d^{(k)} = \mathcal{L}_{\mathrm{loc}}^k q^n$); no face communication during prediction | Stage-synchronous full-operator WB prediction ($d^{(k)} = \mathcal{L}_{\mathrm{WB,lin}} d^{(k-1)}$) with coarse-to-fine derivatives $d_c^{[r]}(\tau_{\mathrm{sub}})$ & paired GL flux buffers |
+| **High-Order Stability ($N=4,5$)** | Relies on upwind / $\alpha_\sigma > 0$ face damping or explicit interior damping | Exact $M \bmod 4$ imaginary-axis stabilized weights ($c_5 = 2/125,\ c_6 = 7/4320$) with $\varepsilon \equiv 0$ ($\max|\lambda|-1 = 2.22\times 10^{-16}$) |
+| **Active Nonlinear Friction** | Frozen-traction or substepped local predictor | Implicit-function Cauchy-product Taylor-jet + $A^{\mathrm{GL}}$ Picard collocation (`coupled_gl`, friction-law-universal O4–O6 across LSW & RSF) |
+| **Natural Trade-Off** | Zero predictor halo exchanges; accepts finite $\alpha_\sigma > 0$ static traction dissipation | Trades $K_{\mathrm{pred}}$ face halo exchanges per step for exact $O(10^{-16})$ static equilibria, `0.0 m` post-arrest creep, and `41–45×` GPU+LTS acceleration |
 
 ---
 
@@ -59,7 +74,7 @@ Complete proofs are provided in [`docs/THEORY_FC_WB_ADER_LTS.md`](docs/THEORY_FC
 
 ## Verification Results & Figures (`FC-WB-ADER-LTS`)
 
-All 13 multi-panel figures (`.png` and `.pdf` in [`figures/paper2_fc_wb_ader_lts/`](figures/paper2_fc_wb_ader_lts/)) are generated directly from the archived 2D and 3D GPU benchmark outputs via [`code/plot_paper2_figures.py`](code/plot_paper2_figures.py).
+All 14 multi-panel figures (`.png` and `.pdf` in [`figures/paper2_fc_wb_ader_lts/`](figures/paper2_fc_wb_ader_lts/)) are generated directly from the archived 2D and 3D GPU benchmark outputs via [`code/plot_paper2_figures.py`](code/plot_paper2_figures.py) (Figures 1–13) and [`code/theory_2d/run_complete_rsf_demo.py`](code/theory_2d/run_complete_rsf_demo.py) (Figure 14).
 
 ### Figure 1: Complex Stability Regions and Imaginary-Axis $M \bmod 4$ Dichotomy
 ![Figure 1: Imaginary-axis stability regions and amplification excess](figures/paper2_fc_wb_ader_lts/fig1_imaginary_axis_stability.png)
@@ -97,8 +112,11 @@ All 13 multi-panel figures (`.png` and `.pdf` in [`figures/paper2_fc_wb_ader_lts
 ### Figure 12: 5-Cluster (1:2:4:8:16) LTS Workload Distribution, 30 s Wavefield Energy Evolution, and Peak Slip Lock-In
 ![Figure 12: 5-cluster LTS workload distribution, 30 s elastic energy history, and peak slip lock-in with A100 scaling](figures/paper2_fc_wb_ader_lts/fig12_3d_tpv5_energetics_and_clusters.png)
 
-### Figure 13: Architectural Paradigm Comparison — Classical Element-Local CK ADER-DG-LTS vs. Proposed `FC-WB-ADER-LTS`
-![Figure 13: End-to-end architectural comparison between classical element-local CK ADER-DG-LTS and proposed FC-WB-ADER-LTS](figures/paper2_fc_wb_ader_lts/fig13_architectural_paradigm_comparison.png)
+### Figure 13: Two Orthogonal Time-Integration Design Axes — Axis A (Element-Local CK ADER-DG-LTS) vs. Axis B (`FC-WB-ADER-LTS`)
+![Figure 13: Orthogonal time-integration design axes comparing Axis A element-local CK ADER-DG-LTS and Axis B FC-WB-ADER-LTS](figures/paper2_fc_wb_ader_lts/fig13_architectural_paradigm_comparison.png)
+
+### Figure 14: End-to-End 24 s Rate-and-State Friction (RSF Aging) Bilateral Rupture, Barrier Arrest, and Post-Seismic Afterslip (`1:2:4` LTS)
+![Figure 14: Complete 24 s RSF Aging bilateral dynamic rupture to barrier arrest and post-seismic afterslip under 1:2:4 LTS](figures/paper2_fc_wb_ader_lts/fig14_complete_rsf_rupture_demo.png)
 
 ---
 
@@ -132,6 +150,7 @@ All 18 revised figures from [`Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Sp
 | **3D A100 Full 30 s SCEC TPV5 Rupture (`116,142` Tets)** | `lagged` blows up (`0.305 s`); `wb+local_ck` (`2.54 s`); `upwind` RMS `0.655 m`, `+4.20%` $M_0$, creeps `0.811 m` | `429.4 s` (`7.01×` faster than `3,010.9 s` GTS `C=0.10`), `8.16e-5 m` RMS (`8,028×` better), `0.0016%` $M_0$, exact `0.0 m` creep | [`tpv5_3d_gts010_comparison_summary.json`](code/cuda3d/results/tpv5_3d_gts010_comparison_summary.json) |
 | **Theorem 3 Universal Active Friction (LSW + RSF Aging/Slip, 2D & 3D CUDA)** | `frozen_fwd`: `0.95–1.36`; `frozen_gl`: `2.00–2.02` | `coupled_gl`: `4.03–4.08` ($N=3$), `5.05–5.14` ($N=4$), `6.11–6.24` ($N=5$; 3D LSW `5.02e-14`, 3D RSF-Aging `4.69e-14`) | [`test5_coupled_gl_3d.json`](code/cuda3d/results/test5_coupled_gl_3d.json) |
 | **2D Quasi-Static RSF Afterslip & Bimaterial WB ($Z^+/Z^- = 2.5$, 1:2:4 LTS)** | `upwind` inflates RSF creep `+30–48%` (`5.5e-9` err, `2.8e-2` stress err) & bimat slip `1.17e-3` | Exact energy identity `0.00e+00`; bimat barrier slip `0.0`; RSF slip err `3.5–4.0e-20` (`1.5e11×` better) | [`g5_coupled_gl_and_bimaterial.json`](code/theory_2d/results/g5_coupled_gl_and_bimaterial.json) |
+| **2D 24 s Full-Cycle RSF Aging Bilateral Rupture → Arrest → Afterslip (1:2:4 LTS)** | `wb+local_ck` blows up at `19.83 s`; `upwind` slip RMS `9.12e-4`, barrier afterslip RMS `7.30e-4` | Matches GTS WB-RK4 ref: slip RMS `3.51e-8` (`25,995×` better), barrier afterslip RMS `3.10e-8` (`23,541×` better) | [`complete_rsf_demo_summary.json`](code/theory_2d/results/complete_rsf_demo_summary.json) |
 | **3-Tier Speedup (A100 vs. GTS / `C=0.10` / 48-Core EPYC)** | 48-core EPYC `C=0.10` GTS: `5.05 hr` for 30 s TPV5 | `2.18–2.60×` LTS/GTS; `4.98–7.17×` vs. `C=0.10/0.08`; `7.45–8.77×` vs. 48c EPYC (`42.7×` combined) | [`test4_speedup_bench_3d.json`](code/cuda3d/results/test4_speedup_bench_3d.json) |
 
 ---
@@ -145,6 +164,7 @@ python3 code/theory_2d/run_g2_convergence.py
 python3 code/theory_2d/run_g3_spectra_and_p4b.py
 python3 code/theory_2d/run_g1_g4_fault_rupture_lts.py
 python3 code/theory_2d/run_g5_coupled_gl_and_bimaterial.py
+python3 code/theory_2d/run_complete_rsf_demo.py
 python3 code/plot_paper2_figures.py
 ```
 

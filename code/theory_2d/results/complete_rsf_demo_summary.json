@@ -1,0 +1,21 @@
+{
+  "mesh_K": 732,
+  "cluster_counts": [
+    418,
+    236,
+    78
+  ],
+  "N": 3,
+  "T_end": 24.09109790976695,
+  "wb_local_ck_blowup_t": 19.826166700860842,
+  "fc_maxD": 3.781316107532217,
+  "rk4_maxD": 3.781316065072268,
+  "upwind_maxD": 3.782106053359927,
+  "rms_D_fc_vs_rk4": 3.507638949646856e-08,
+  "rms_D_upwind_vs_rk4": 0.0009117935353857332,
+  "final_slip_accuracy_gain": 25994.50936868891,
+  "rms_barrier_afterslip_fc_vs_rk4": 3.1006143518563724e-08,
+  "rms_barrier_afterslip_upwind_vs_rk4": 0.0007299309403298423,
+  "barrier_afterslip_accuracy_gain": 23541.49395886091,
+  "total_elapsed_s": 51.877628326416016
+}
