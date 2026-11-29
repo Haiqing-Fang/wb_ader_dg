@@ -50,7 +50,7 @@ In dynamic earthquake rupture simulations, upwind numerical fluxes penalize both
 
 ### Relation to Runge–Kutta DG
 
-For a linear autonomous operator (linear elasticity with locked faults), one `FC-WB-ADER` step is $q^{n+1} = P_M(\Delta t\,L)\,q^n$; with Taylor weights this is the stability polynomial of an explicit Runge–Kutta method of order $M$ (for $N = 3$ it coincides with classical RK4). Explicit Runge–Kutta DG (Cockburn & Shu, 2001) with the WB flux therefore also preserves discrete equilibria exactly, at a comparable number of face exchanges per step. What distinguishes `FC-WB-ADER-LTS` is the continuous-in-time predictor used for multi-rate cluster coupling (Taylor derivatives and Gauss–Legendre flux buffers, one corrector per cluster step) and the fault treatment of Theorem 3, not equilibrium preservation itself. A head-to-head comparison with WB multirate Runge–Kutta DG has not been carried out.
+For a linear autonomous operator (linear elasticity with locked faults), one `FC-WB-ADER` step is $q^{n+1} = P_M(\Delta t\,L)\,q^n$; with Taylor weights this is the stability polynomial of an explicit Runge–Kutta method of order $M$ (for $N = 3$ it coincides with classical RK4 to $1.1\text{--}2.2\times 10^{-16}$ in independent 1D modal DG checks). Explicit Runge–Kutta DG (Cockburn & Shu, 2001) with the WB flux therefore also preserves discrete equilibria exactly. In total bulk cost, `FC-WB-ADER` evaluates $K_{\mathrm{pred}}$ predictor stages plus one linear time-integrated bulk corrector ($M = K_{\mathrm{pred}} + 1 = 4, 6, 7$ bulk evaluations at Orders $4, 5, 6$), matching the classical Butcher nonlinear stage lower bounds $s_{\min}(4)=4, s_{\min}(5)=6, s_{\min}(6)=7$ while guaranteeing $\varepsilon \equiv 0$ imaginary-axis stability and confining all nonlinear friction collocation strictly to codimension-1 fault nodes (Theorem 3). What distinguishes `FC-WB-ADER-LTS` is the continuous-in-time Taylor predictor coupling arbitrary $2^L$ LTS clusters natively via coarse-to-fine derivatives and paired Gauss–Legendre flux buffers (one corrector per cluster step): in [`verify_theorems_1d_and_mr_rk.py`](code/theory_2d/verify_theorems_1d_and_mr_rk.py), naive linear-interpolated $2{:}1$ multirate RK4 drops to order `2.00` (`8.30e-7`), whereas `FC-WB-ADER-LTS` preserves order `3.99` (`7.90e-10`). A full head-to-head comparison with specialized high-order WB multirate Runge–Kutta DG (e.g., Constantinescu & Sandu, 2007) is left for future work.
 
 ### Relation to SeisSol PR #1530
 
@@ -136,6 +136,9 @@ All 15 multi-panel figures (`.png` and `.pdf` in [`figures/paper2_fc_wb_ader_lts
 ### Figure 15: 3D NVIDIA A100 Curved-Fault Rate-and-State Friction (RSF Aging) Spontaneous Rupture, Free-Surface Breakout, Barrier Arrest, and Post-Seismic Afterslip (`1:2:4` LTS)
 ![Figure 15: 3D NVIDIA A100 curved-fault RSF Aging spontaneous rupture to barrier arrest and post-seismic afterslip under 1:2:4 tetrahedral LTS](figures/paper2_fc_wb_ader_lts/fig15_3d_rsf_rupture_to_afterslip.png)
 
+#### Live Animation: 3D A100 Curved-Fault RSF Rupture, Free-Surface Breakout, and Barrier Afterslip (`1:2:4` LTS)
+![Animated 3D curved-fault RSF dynamic rupture-to-afterslip propagation on NVIDIA A100](figures/paper2_fc_wb_ader_lts/fig15_3d_rsf_rupture_propagation.gif)
+
 ---
 
 ## Selected Figures from Companion Paper I (Fang et al., 2026)
@@ -168,22 +171,25 @@ All 18 revised figures from [`Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Sp
 | **3D A100 Full 30 s SCEC TPV5 Rupture (`116,142` Tets)** | `lagged` blows up (`0.305 s`); `wb+local_ck` (`2.54 s`); `upwind` differs `0.655 m` RMS (`+4.20%` $M_0$, creeps `0.811 m`) | `429.4 s` (`7.01×` faster than `3,010.9 s` WB GTS `C=0.10`), `8.16e-5 m` RMS, `0.0016%` $M_0$, exact `0.0 m` creep | [`tpv5_3d_gts010_comparison_summary.json`](code/cuda3d/results/tpv5_3d_gts010_comparison_summary.json) |
 | **Theorem 3 Universal Active Friction (LSW + RSF Aging/Slip, 2D & 3D CUDA)** | `frozen_fwd`: `0.95–1.36`; `frozen_gl`: `2.00–2.02` | `coupled_gl`: `4.03–4.08` ($N=3$), `5.05–5.14` ($N=4$), `6.11–6.24` ($N=5$; 3D LSW `5.02e-14`, 3D RSF-Aging `4.69e-14`) | [`test5_coupled_gl_3d.json`](code/cuda3d/results/test5_coupled_gl_3d.json) |
 | **2D Quasi-Static RSF Afterslip & Bimaterial WB ($Z^+/Z^- = 2.5$, 1:2:4 LTS)** | `upwind` inflates RSF creep `+30–48%` (`5.5e-9` err, `2.8e-2` stress err) & bimat slip `1.17e-3` | Exact energy identity `0.00e+00`; bimat barrier slip `0.0`; RSF slip err `3.5–4.0e-20` (`1.5e11×` better) | [`g5_coupled_gl_and_bimaterial.json`](code/theory_2d/results/g5_coupled_gl_and_bimaterial.json) |
-| **2D 24 s Full-Cycle RSF Aging Bilateral Rupture → Arrest → Afterslip (1:2:4 LTS)** | `wb+local_ck` blows up at `19.83 s`; `upwind` slip RMS `9.12e-4`, barrier afterslip RMS `7.30e-4` | Matches GTS WB-RK4 ref: slip RMS `3.51e-8` (`25,995×` better), barrier afterslip RMS `3.10e-8` (`23,541×` better) | [`complete_rsf_demo_summary.json`](code/theory_2d/results/complete_rsf_demo_summary.json) |
-| **3D A100 Curved-Fault RSF Aging Rupture → Arrest → Afterslip (1:2:4 LTS, `3,600` Tets)** | `wb+local_ck` blows up at `5.39 s`; `upwind` slip RMS `8.44e-3`, barrier afterslip RMS `1.12e-3` | Matches 3D GTS WB-SSP-RK3 ref in `3.14 s`: slip RMS `5.15e-10` (`1.64e7×` better), barrier afterslip RMS `2.35e-11` (`4.76e7×` better) | [`test6_rsf_rupture_3d.json`](code/cuda3d/results/test6_rsf_rupture_3d.json) |
+| **2D 24 s Full-Cycle RSF Aging Bilateral Rupture → Arrest → Afterslip (1:2:4 LTS)** | `wb+local_ck` blows up at `19.83 s`; `upwind` static-jump discrepancy: slip RMS `9.12e-4`, barrier afterslip RMS `7.30e-4` | Matches unperturbed GTS WB-RK4 ref: slip RMS `3.51e-8`, barrier afterslip RMS `3.10e-8` | [`complete_rsf_demo_summary.json`](code/theory_2d/results/complete_rsf_demo_summary.json) |
+| **3D A100 Curved-Fault RSF Aging Rupture → Arrest → Afterslip (1:2:4 LTS, `3,600` Tets)** | `wb+local_ck` blows up at `5.39 s`; `upwind` static-jump discrepancy: slip RMS `8.44e-3`, barrier afterslip RMS `1.12e-3` | Matches unperturbed 3D GTS WB-SSP-RK3 ref in `3.14 s`: slip RMS `5.15e-10`, barrier afterslip RMS `2.35e-11` | [`test6_rsf_rupture_3d.json`](code/cuda3d/results/test6_rsf_rupture_3d.json) |
+| **Independent 1D Modal DG Audit (Thm 1 `1:2:4` Bimaterial, Thm 3 `2:1` LSW/RSF, Multirate RK4)** | `local_ck` drift `0.19–0.25`; `frozen_fwd/gl`: `0.98–2.02`; naive linear-interp `2:1` MR-RK4: `2.00` (`8.30e-7`) | Thm 1 drift `4.75–8.29e-16`, LTS wave `4.03/5.01/5.94`; Thm 3 `4.03–6.12`; `2:1` LTS `3.99` (`7.90e-10`) | [`independent_1d_and_mrrk_check.json`](code/theory_2d/results/independent_1d_and_mrrk_check.json) |
 | **3-Tier Speedup (A100 vs. GTS / `C=0.10` / 48-Core EPYC)** | 48-core EPYC `C=0.10` GTS: `5.05 hr` for 30 s TPV5 | `2.18–2.60×` LTS/GTS; `4.98–7.17×` vs. `C=0.10/0.08`; `7.45–8.77×` vs. 48c EPYC (`42.7×` combined) | [`test4_speedup_bench_3d.json`](code/cuda3d/results/test4_speedup_bench_3d.json) |
 
 ---
 
 ## Reproducibility
 
-### 2D Unstructured Multi-Rate LTS Suite & Figure Generation (Python 3.9+, `numpy`, `matplotlib`)
+### 2D Unstructured Multi-Rate LTS Suite, Independent 1D Audit & Figure Generation (Python 3.9+, `numpy`, `matplotlib`, `pillow`)
 ```bash
 python3 code/theory_2d/self_test_dg_tri2d.py
+python3 code/theory_2d/verify_theorems_1d_and_mr_rk.py
 python3 code/theory_2d/run_g2_convergence.py
 python3 code/theory_2d/run_g3_spectra_and_p4b.py
 python3 code/theory_2d/run_g1_g4_fault_rupture_lts.py
 python3 code/theory_2d/run_g5_coupled_gl_and_bimaterial.py
 python3 code/theory_2d/run_complete_rsf_demo.py
+python3 code/theory_2d/make_fig14_animation.py
 python3 code/plot_paper2_figures.py
 ```
 
@@ -193,7 +199,8 @@ cd code/cuda3d
 make
 python3 scripts/gen_tpv5_meshes.py h500 h300
 CUDA_VISIBLE_DEVICES=0 ./wb_ader3d_gpu --test=coupled_gl_3d --out_json=results/test5_coupled_gl_3d.json
-CUDA_VISIBLE_DEVICES=0 ./wb_ader3d_gpu --test=rsf_rupture_3d --out_json=results/test6_rsf_rupture_3d.json
+CUDA_VISIBLE_DEVICES=0 ./wb_ader3d_gpu --test=rsf_rupture_3d --out_json=results/test6_rsf_rupture_3d.json --out_bin=/tmp/test6_snaps.json
+python3 scripts/make_fig15_3d_animation.py /tmp/test6_snaps.json
 CUDA_VISIBLE_DEVICES=0 ./wb_ader3d_gpu --test=p4b_lts_blowup --mesh=meshes/tpv5_lts_h500.msh --out_json=results/test_g3_p4b_lts_3d.json
 CUDA_VISIBLE_DEVICES=0 ./wb_ader3d_gpu --test=speedup_bench --mesh_dir=meshes --out_json=results/test4_speedup_bench_3d.json
 CUDA_VISIBLE_DEVICES=0 ./wb_ader3d_gpu --test=tpv5 --mesh=meshes/tpv5_lts_h500.msh --flux=wb --pred=fc_ader --ts=lts --lts_levels=5 --cfl=0.38 --eps=0.0 --tend=30.0 --out_json=results/tpv5_h500_wb_fc_ader_lts_cfl038.json

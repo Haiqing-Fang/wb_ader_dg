@@ -2296,7 +2296,7 @@ int run_test_coupled_gl_3d(const std::string& out_json) {
 // Breakout -> Barrier Arrest -> Post-Seismic Afterslip under 1:2:4 LTS
 // with Discontinuous 3D Static Background Stress q_eq in ker(L_WB)
 // ============================================================================
-int run_test_rsf_rupture_3d(const std::string& out_json) {
+int run_test_rsf_rupture_3d(const std::string& out_json, const std::string& out_snaps_json = "") {
     std::printf("=== Running Test 6 (3D GPU RSF Aging): Curved-Fault 1:2:4 LTS Rupture-to-Afterslip ===\n");
     const int N = 3;
     TetBasis3D basis(N);
@@ -2551,10 +2551,14 @@ int run_test_rsf_rupture_3d(const std::string& out_json) {
         double wall_s = 0.0;
         std::vector<double> hist_t, hist_maxV, hist_maxD;
         std::vector<double> D_mid, D_fin;
+        std::vector<double> snap_t;
+        std::vector<std::vector<double>> snap_D, snap_V;
     };
 
+    const int snap_stride = 20; // ~44 3D fault snapshots across 0..15 s when --out_bin=<snaps.json>
     auto run_lts = [&](const std::string& label, const std::string& flux_m,
-                       const std::string& pred_m, const std::string& fault_m) -> RunOut {
+                       const std::string& pred_m, const std::string& fault_m,
+                       bool record_snaps = false) -> RunOut {
         RunOut ro;
         ro.label = label;
         SolverConfig cfg;
@@ -2593,6 +2597,13 @@ int run_test_rsf_rupture_3d(const std::string& out_json) {
                 std::vector<double> Vtmp, rtt, pvt;
                 sol.download_fault_state(ro.D_mid, Vtmp, rtt, pvt);
             }
+            if (record_snaps && (s == 1 || s % snap_stride == 0 || s == n_macros)) {
+                std::vector<double> Ds, Vs, rtt, pvt;
+                sol.download_fault_state(Ds, Vs, rtt, pvt);
+                ro.snap_t.push_back(t_cur);
+                ro.snap_D.push_back(std::move(Ds));
+                ro.snap_V.push_back(std::move(Vs));
+            }
         }
         CUDA_CHECK(cudaDeviceSynchronize());
         ro.wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -2607,9 +2618,10 @@ int run_test_rsf_rupture_3d(const std::string& out_json) {
         return ro;
     };
 
-    RunOut ro_fc = run_lts("FC-WB-ADER-LTS (coupled_gl)", "wb", "fc_ader", "coupled_gl");
-    RunOut ro_up = run_lts("upwind + local_ck (1:2:4 LTS)", "upwind", "local_ck", "frozen_fwd");
-    RunOut ro_ck = run_lts("wb + local_ck (1:2:4 LTS)", "wb", "local_ck", "frozen_fwd");
+    const bool save_snaps = !out_snaps_json.empty();
+    RunOut ro_fc = run_lts("FC-WB-ADER-LTS (coupled_gl)", "wb", "fc_ader", "coupled_gl", save_snaps);
+    RunOut ro_up = run_lts("upwind + local_ck (1:2:4 LTS)", "upwind", "local_ck", "frozen_fwd", save_snaps);
+    RunOut ro_ck = run_lts("wb + local_ck (1:2:4 LTS)", "wb", "local_ck", "frozen_fwd", false);
 
     // 3. Independent 3D GTS SSP-RK3 WB reference (dt_rk3 = dt0 / 2)
     RunOut ro_rk;
@@ -2643,6 +2655,13 @@ int run_test_rsf_rupture_3d(const std::string& out_json) {
             if (s == mid_step) {
                 std::vector<double> Vtmp, rtt, pvt;
                 rsol.download_fault_state(ro_rk.D_mid, Vtmp, rtt, pvt);
+            }
+            if (save_snaps && (s == 1 || s % snap_stride == 0 || s == n_macros)) {
+                std::vector<double> Ds, Vs, rtt, pvt;
+                rsol.download_fault_state(Ds, Vs, rtt, pvt);
+                ro_rk.snap_t.push_back(s * dt_macro);
+                ro_rk.snap_D.push_back(std::move(Ds));
+                ro_rk.snap_V.push_back(std::move(Vs));
             }
         }
         CUDA_CHECK(cudaDeviceSynchronize());
@@ -2752,6 +2771,38 @@ int run_test_rsf_rupture_3d(const std::string& out_json) {
         f << js.str();
         std::printf("Saved Test 6 (3D RSF Rupture-to-Afterslip) JSON to %s\n", out_json.c_str());
     }
+    if (save_snaps) {
+        std::ostringstream sj;
+        sj << std::scientific << std::setprecision(11);
+        auto write_2d = [&](const std::vector<std::vector<double>>& vv) {
+            sj << "[";
+            for (std::size_t i = 0; i < vv.size(); ++i) {
+                if (i) sj << ", ";
+                write_vec(sj, vv[i]);
+            }
+            sj << "]";
+        };
+        sj << "{\n  \"snap_t\": "; write_vec(sj, ro_fc.snap_t);
+        sj << ",\n  \"fault_x\": "; write_vec(sj, fx);
+        sj << ",\n  \"fault_z\": "; write_vec(sj, fz);
+        sj << ",\n  \"wb_local_ck_blowup_t\": " << ro_ck.blowup_t;
+        sj << ",\n  \"hist_t_fc\": "; write_vec(sj, ro_fc.hist_t);
+        sj << ",\n  \"hist_maxV_fc\": "; write_vec(sj, ro_fc.hist_maxV);
+        sj << ",\n  \"hist_t_up\": "; write_vec(sj, ro_up.hist_t);
+        sj << ",\n  \"hist_maxV_up\": "; write_vec(sj, ro_up.hist_maxV);
+        sj << ",\n  \"hist_t_ck\": "; write_vec(sj, ro_ck.hist_t);
+        sj << ",\n  \"hist_maxV_ck\": "; write_vec(sj, ro_ck.hist_maxV);
+        sj << ",\n  \"hist_t_rk\": "; write_vec(sj, ro_rk.hist_t);
+        sj << ",\n  \"hist_maxV_rk\": "; write_vec(sj, ro_rk.hist_maxV);
+        sj << ",\n  \"snap_D_fc\": "; write_2d(ro_fc.snap_D);
+        sj << ",\n  \"snap_V_fc\": "; write_2d(ro_fc.snap_V);
+        sj << ",\n  \"snap_D_up\": "; write_2d(ro_up.snap_D);
+        sj << ",\n  \"snap_D_rk\": "; write_2d(ro_rk.snap_D);
+        sj << "\n}\n";
+        std::ofstream sf(out_snaps_json);
+        sf << sj.str();
+        std::printf("Saved %zu 3D RSF fault snapshots to %s\n", ro_fc.snap_t.size(), out_snaps_json.c_str());
+    }
     return 0;
 }
 
@@ -2817,7 +2868,7 @@ int main(int argc, char** argv) {
         } else if (test == "coupled_gl_3d") {
             return wb_ader3d::run_test_coupled_gl_3d(out_json);
         } else if (test == "rsf_rupture_3d") {
-            return wb_ader3d::run_test_rsf_rupture_3d(out_json);
+            return wb_ader3d::run_test_rsf_rupture_3d(out_json, out_bin);
         } else if (test == "tpv5") {
             if (mesh_path.empty()) {
                 throw std::runtime_error("--mesh=<path.msh> is required for --test=tpv5");

@@ -76,6 +76,15 @@ def main():
     if not only or "g3" in only:
         run_cmd([BIN, "--test=p4b_lts_blowup", "--mesh=meshes/tpv5_lts_h500.msh",
                  "--out_json=results/test_g3_p4b_lts_3d.json"], env=env)
+    if not only or "speedup" in only:
+        run_cmd([BIN, "--test=speedup_bench", "--mesh_dir=meshes",
+                 "--out_json=results/test4_speedup_bench_3d.json"], env=env)
+    if not only or "coupled_gl" in only:
+        run_cmd([BIN, "--test=coupled_gl_3d",
+                 "--out_json=results/test5_coupled_gl_3d.json"], env=env)
+    if not only or "rsf3d" in only:
+        run_cmd([BIN, "--test=rsf_rupture_3d",
+                 "--out_json=results/test6_rsf_rupture_3d.json"], env=env)
 
     if not only or "tpv5" in only:
         summary = {"runs": {}}

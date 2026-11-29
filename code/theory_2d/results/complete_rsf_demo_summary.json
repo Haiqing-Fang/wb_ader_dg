@@ -17,5 +17,5 @@
   "rms_barrier_afterslip_fc_vs_rk4": 3.1006143518563724e-08,
   "rms_barrier_afterslip_upwind_vs_rk4": 0.0007299309403298423,
   "barrier_afterslip_accuracy_gain": 23541.49395886091,
-  "total_elapsed_s": 51.877628326416016
+  "total_elapsed_s": 50.12619471549988
 }

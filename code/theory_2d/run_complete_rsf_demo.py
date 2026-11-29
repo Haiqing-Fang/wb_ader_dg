@@ -259,11 +259,12 @@ def main():
     ax2.set_ylabel("Final slip $D(x, 24\\,\\mathrm{s})$")
     ax2.set_title("(b) Final Arrested Slip Profile (RSF Aging)", fontweight="bold")
     ax2.legend(loc="upper right", frameon=True, framealpha=0.94, fontsize=6.8)
-    ax2.text(0.03, 0.06,
-             f"Accuracy gain vs upwind:\n"
-             f"  Slip RMS: {rms_D_up/max(rms_D_fc,1e-30):.0f}x better\n"
-             f"  Barrier afterslip: {rms_bar_after_up/max(rms_bar_after_fc,1e-30):.0f}x better",
-             transform=ax2.transAxes, fontsize=6.9, color="#004D40", fontweight="bold",
+    ax2.text(0.50, 0.06,
+             f"Discrepancy vs. unperturbed WB-RK4:\n"
+             f"Full-fault: {rms_D_fc:.2e} (upwind: {rms_D_up:.2e})\n"
+             f"Barrier afterslip: {rms_bar_after_fc:.2e} (upwind: {rms_bar_after_up:.2e})",
+             transform=ax2.transAxes, ha="center", va="bottom", fontsize=5.8,
+             color="#004D40", fontweight="bold",
              bbox=dict(boxstyle="round,pad=0.25", facecolor="#eefaf3", edgecolor="#009E73", alpha=0.95))
 
     # Panel (c): Peak slip rate evolution max|V(t)|
