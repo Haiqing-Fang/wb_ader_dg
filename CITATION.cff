@@ -7,11 +7,15 @@ authors:
     given-names: Haiqing
     affiliation: "Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China"
     orcid: "https://orcid.org/0009-0008-2800-3541"
-version: "1.4.0-preprint"
+version: "1.4.1-preprint"
 date-released: "2026-11-29"
 license: "GPL-3.0-only"
 repository-code: "https://github.com/Haiqing-Fang/wb_ader_dg"
 url: "https://haiqing-fang.github.io/wb_ader_dg/"
+identifiers:
+  - type: url
+    value: "https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7767378"
+    description: "Elsevier SSRN Preprint (Abstract ID: 7767378)"
 keywords:
   - well-balanced ADER-DG
   - discontinuous Galerkin

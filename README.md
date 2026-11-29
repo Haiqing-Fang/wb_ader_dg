@@ -2,7 +2,8 @@
 
 **Author:** Haiqing Fang ([ORCID: 0009-0008-2800-3541](https://orcid.org/0009-0008-2800-3541))  
 **Affiliation:** Department of Earth and Space Sciences, Southern University of Science and Technology (SUSTech), Shenzhen 518055, China  
-**Version:** `v1.4.0-preprint` (November 29, 2026)  
+**Version:** `v1.4.1-preprint` (November 29, 2026)  
+**Elsevier SSRN Preprint:** [SSRN Abstract ID: 7767378](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7767378)  
 **Project Website:** [https://haiqing-fang.github.io/wb_ader_dg/](https://haiqing-fang.github.io/wb_ader_dg/)
 
 ---
@@ -11,7 +12,7 @@
 
 | Manuscript | Authors | Format | PDF |
 |---|---|---|---|
-| **Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture** | Haiqing Fang (2026) | *J. Comput. Phys.* preprint, 23 pp (13 figs) | [`Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf`](papers/Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf) |
+| **Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture** | Haiqing Fang (2026) | *J. Comput. Phys.* preprint, 23 pp (13 figs) | [`Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf`](papers/Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf) · [SSRN 7767378](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7767378) |
 | **Upwind-Type Dissipation of Stress Causes Spurious Slip on Frictional Faults in Dynamic Rupture Simulations** *(Companion Paper I)* | Haiqing Fang, Changjiang Fang, Wenqiang Zhang, Zijia Wang, Zhenguo Zhang (2026) | *JGR: Solid Earth* manuscript (v4) | [`Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf`](papers/Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf) |
 | **Supporting Information for Companion Paper I** | Haiqing Fang et al. (2026) | *JGR: Solid Earth* SI (v4) | [`Paper1_Fang_etal_2026_Supporting_Information.pdf`](papers/Paper1_Fang_etal_2026_Supporting_Information.pdf) |
 
