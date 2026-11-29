@@ -29,7 +29,8 @@ def run_cmd(cmd, env=None):
 
 
 def run_tpv5_case(tag: str, mesh_rel: str, flux: str, pred: str, ts: str,
-                  lts_levels: int, cfl: float, eps: float, tend: float, env: dict):
+                  lts_levels: int, cfl: float, eps: float, tend: float, env: dict,
+                  fault: str = "frozen_fwd"):
     jpath = os.path.join(RES_DIR, f"{tag}.json")
     bpath = os.path.join(RES_DIR, f"{tag}.bin")
     npath = os.path.join(RES_DIR, f"{tag}.npz")
@@ -39,6 +40,7 @@ def run_tpv5_case(tag: str, mesh_rel: str, flux: str, pred: str, ts: str,
         f"--mesh={mesh_rel}",
         f"--flux={flux}",
         f"--pred={pred}",
+        f"--fault={fault}",
         f"--ts={ts}",
         f"--lts_levels={lts_levels}",
         f"--cfl={cfl}",
@@ -62,12 +64,13 @@ def main():
     env = os.environ.copy()
     env.setdefault("CUDA_VISIBLE_DEVICES", "0")
 
+    only = set(sys.argv[1:])
+
     if not os.path.exists(BIN):
         run_cmd(["make", "-j4"], env=env)
-    if not os.path.exists(os.path.join(MESH_DIR, "tpv5_lts_h500.msh")):
+    need_tpv5_mesh = (not only) or bool(only & {"g3", "speedup", "tpv5"})
+    if need_tpv5_mesh and not os.path.exists(os.path.join(MESH_DIR, "tpv5_lts_h500.msh")):
         run_cmd([sys.executable, os.path.join(HERE, "gen_tpv5_meshes.py"), "h500", "h300"], env=env)
-
-    only = set(sys.argv[1:])
 
     if not only or "g1" in only:
         run_cmd([BIN, "--test=eq_fixed_point", "--out_json=results/test2_eq_fixed_point_3d.json"], env=env)
@@ -85,6 +88,9 @@ def main():
     if not only or "rsf3d" in only:
         run_cmd([BIN, "--test=rsf_rupture_3d",
                  "--out_json=results/test6_rsf_rupture_3d.json"], env=env)
+    if not only or "bimat3d" in only:
+        run_cmd([BIN, "--test=bimaterial_3d",
+                 "--out_json=results/test7_bimaterial_3d.json"], env=env)
 
     if not only or "tpv5" in only:
         summary = {"runs": {}}

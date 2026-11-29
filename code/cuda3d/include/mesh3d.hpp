@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <numeric>
@@ -78,12 +79,15 @@ struct TetMesh3D {
     int Np = 20;
     int Nfp = 10;
 
-    // Material constants (homogeneous or per-element)
+    // Material constants (homogeneous default or per-element heterogeneous arrays)
     double rho0 = 2670.0;
     double mu0 = 3.2038123e10;
     double lam0 = 3.2043754e10;
     double cp0 = 6000.0;
     double cs0 = 3464.0;
+    std::vector<double> elem_rho;
+    std::vector<double> elem_lam;
+    std::vector<double> elem_mu;
 
     std::vector<std::array<double, 3>> verts;
     std::vector<std::array<int, 4>> elem_verts;
@@ -221,23 +225,34 @@ inline void finalize_mesh(
     mesh.Nfp = basis.Nfp;
     const int E = mesh.num_elems;
 
-    std::vector<double> raw_rin(E);
-    double rin_min = 1e300, rin_max = 0.0;
+    const bool has_elem_mat = (mesh.elem_rho.size() == static_cast<std::size_t>(E) &&
+                               mesh.elem_lam.size() == static_cast<std::size_t>(E) &&
+                               mesh.elem_mu.size()  == static_cast<std::size_t>(E));
+
+    std::vector<double> raw_rin(E), raw_dt_unit(E);
+    double rin_min = 1e300, rin_max = 0.0, dt_unit_min = 1e300;
     for (int e = 0; e < E; ++e) {
         raw_rin[e] = compute_tet_inradius(mesh.elem_verts[e], mesh.verts);
         rin_min = std::min(rin_min, raw_rin[e]);
         rin_max = std::max(rin_max, raw_rin[e]);
+        if (has_elem_mat) {
+            double cpe = std::sqrt((mesh.elem_lam[e] + 2.0 * mesh.elem_mu[e]) / mesh.elem_rho[e]);
+            raw_dt_unit[e] = 2.0 * raw_rin[e] / (double(2 * mesh.N + 1) * cpe);
+            dt_unit_min = std::min(dt_unit_min, raw_dt_unit[e]);
+        }
     }
     mesh.r_in_min = rin_min;
     mesh.r_in_max = rin_max;
-    mesh.dt_min_unit_cfl = 2.0 * rin_min / (double(2 * mesh.N + 1) * mesh.cp0);
+    mesh.dt_min_unit_cfl = has_elem_mat
+        ? dt_unit_min
+        : (2.0 * rin_min / (double(2 * mesh.N + 1) * mesh.cp0));
 
     // Assign LTS cluster levels l in [0, max_lts_levels - 1]
     int Lcap = std::max(1, max_lts_levels) - 1;
     std::vector<int> level(E, 0);
     if (Lcap > 0) {
         for (int e = 0; e < E; ++e) {
-            double ratio = raw_rin[e] / rin_min;
+            double ratio = has_elem_mat ? (raw_dt_unit[e] / dt_unit_min) : (raw_rin[e] / rin_min);
             int lv = static_cast<int>(std::floor(std::log2(std::max(1.0, ratio) + 1e-12)));
             level[e] = std::clamp(lv, 0, Lcap);
         }
@@ -284,6 +299,12 @@ inline void finalize_mesh(
     }
 
     std::vector<std::array<int, 4>> sorted_tets(E);
+    std::vector<double> sorted_rho, sorted_lam, sorted_mu;
+    if (has_elem_mat) {
+        sorted_rho.resize(E);
+        sorted_lam.resize(E);
+        sorted_mu.resize(E);
+    }
     mesh.elem_cluster.resize(E);
     mesh.elem_rin.resize(E);
     mesh.face_bc.resize(E * 4);
@@ -294,6 +315,11 @@ inline void finalize_mesh(
     for (int ne = 0; ne < E; ++ne) {
         int oe = new2old[ne];
         sorted_tets[ne] = mesh.elem_verts[oe];
+        if (has_elem_mat) {
+            sorted_rho[ne] = mesh.elem_rho[oe];
+            sorted_lam[ne] = mesh.elem_lam[oe];
+            sorted_mu[ne]  = mesh.elem_mu[oe];
+        }
         mesh.elem_cluster[ne] = level[oe];
         mesh.elem_rin[ne] = raw_rin[oe];
         for (int f = 0; f < 4; ++f) {
@@ -307,6 +333,11 @@ inline void finalize_mesh(
         }
     }
     mesh.elem_verts.swap(sorted_tets);
+    if (has_elem_mat) {
+        mesh.elem_rho.swap(sorted_rho);
+        mesh.elem_lam.swap(sorted_lam);
+        mesh.elem_mu.swap(sorted_mu);
+    }
 
     // Compute physical nodal coordinates, affine metrics, and face normals/Fscale
     const int Np = mesh.Np;
@@ -863,7 +894,8 @@ inline TetMesh3D build_graded_fault_box_tet_mesh(int Kx, int Ky_half, int Kz,
                                                  double rho = 2670.0,
                                                  double mu = 3.2038123e10,
                                                  double lam = 3.2043754e10,
-                                                 int outer_bc = BC_ABSORBING) {
+                                                 int outer_bc = BC_ABSORBING,
+                                                 const std::function<void(double, double, double, int, double&, double&, double&)>& mat_fn = nullptr) {
     static constexpr int KUHN_TETS[6][4] = {
         {0, 1, 3, 7},
         {0, 1, 5, 7},
@@ -994,6 +1026,22 @@ inline TetMesh3D build_graded_fault_box_tet_mesh(int Kx, int Ky_half, int Kz,
     mesh.num_elems = E;
     mesh.verts = std::move(verts);
     mesh.elem_verts = std::move(tets);
+    if (mat_fn) {
+        mesh.elem_rho.resize(E);
+        mesh.elem_lam.resize(E);
+        mesh.elem_mu.resize(E);
+        for (int e = 0; e < E; ++e) {
+            const auto& tet = mesh.elem_verts[e];
+            double xc = 0.25 * (mesh.verts[tet[0]][0] + mesh.verts[tet[1]][0] + mesh.verts[tet[2]][0] + mesh.verts[tet[3]][0]);
+            double yc = 0.25 * (mesh.verts[tet[0]][1] + mesh.verts[tet[1]][1] + mesh.verts[tet[2]][1] + mesh.verts[tet[3]][1]);
+            double zc = 0.25 * (mesh.verts[tet[0]][2] + mesh.verts[tet[1]][2] + mesh.verts[tet[2]][2] + mesh.verts[tet[3]][2]);
+            double re = rho, le = lam, me = mu;
+            mat_fn(xc, yc, zc, e, re, le, me);
+            mesh.elem_rho[e] = re;
+            mesh.elem_lam[e] = le;
+            mesh.elem_mu[e]  = me;
+        }
+    }
 
     std::vector<std::array<double, 3>> empty_shifts;
     detail::finalize_mesh(mesh, basis, max_lts_levels, raw_bc, raw_ne, raw_nf, empty_shifts);

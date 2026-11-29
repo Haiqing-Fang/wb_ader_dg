@@ -92,6 +92,7 @@ public:
     // Device mesh arrays
     double *d_elem_metric = nullptr; // [E * 10]
     double *d_elem_rin = nullptr;    // [E]
+    double *d_elem_moduli = nullptr; // [E * 3]: (rho_e, lam_e, mu_e) per element
     int *d_face_bc = nullptr;        // [E * 4]
     int *d_neigh_elem = nullptr;     // [E * 4]
     double *d_face_geom = nullptr;   // [E * 4 * 4]

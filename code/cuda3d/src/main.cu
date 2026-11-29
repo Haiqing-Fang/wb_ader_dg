@@ -1274,6 +1274,7 @@ int run_tpv5_single(const std::string& msh_path,
                     int order,
                     const std::string& flux_mode,
                     const std::string& pred_mode,
+                    const std::string& fault_mode,
                     const std::string& ts_mode,
                     int lts_levels,
                     double cfl,
@@ -1291,6 +1292,7 @@ int run_tpv5_single(const std::string& msh_path,
     SolverConfig scfg;
     scfg.flux_mode = flux_mode;
     scfg.pred_mode = pred_mode;
+    scfg.fault_mode = fault_mode;
     scfg.ts_mode = ts_mode;
     scfg.max_lts_levels = req_levels;
     scfg.cfl = cfl;
@@ -1300,8 +1302,8 @@ int run_tpv5_single(const std::string& msh_path,
     WBAder3DGPU solver(basis, mesh, scfg);
     std::string msh_base = std::filesystem::path(msh_path).filename().string();
 
-    std::printf("=== 3D TPV5 GPU Run: N=%d flux=%s pred=%s ts=%s(clusters=%d) CFL=%.3f eps=%.3f ===\n",
-                order, flux_mode.c_str(), pred_mode.c_str(), ts_mode.c_str(),
+    std::printf("=== 3D TPV5 GPU Run: N=%d flux=%s pred=%s fault=%s ts=%s(clusters=%d) CFL=%.3f eps=%.3f ===\n",
+                order, flux_mode.c_str(), pred_mode.c_str(), fault_mode.c_str(), ts_mode.c_str(),
                 mesh.num_clusters, cfl, eps);
     std::printf("  Mesh: %s | %d elems, %d fault tris (%d pts), VRAM=%.2f MB, dt0=%.5e s\n",
                 msh_base.c_str(), mesh.num_elems, mesh.num_fault_faces,
@@ -1499,6 +1501,7 @@ int run_tpv5_single(const std::string& msh_path,
            << "  \"num_clusters\": " << mesh.num_clusters << ",\n"
            << "  \"flux_mode\": \"" << flux_mode << "\",\n"
            << "  \"pred_mode\": \"" << pred_mode << "\",\n"
+           << "  \"fault_mode\": \"" << fault_mode << "\",\n"
            << "  \"ts_mode\": \"" << ts_mode << "\",\n"
            << "  \"cfl\": " << cfl << ",\n"
            << "  \"eps\": " << eps << ",\n"
@@ -2806,12 +2809,1287 @@ int run_test_rsf_rupture_3d(const std::string& out_json, const std::string& out_
     return 0;
 }
 
+// ============================================================================
+// TEST 7 (Paper II P4 -- 3D Bimaterial FC-WB-ADER-LTS Verification Suite):
+//   Part 1: Exact 3D semi-discrete bimaterial energy identity (Z+/Z- = 2.5
+//           across curved fault & 1.8 across oblique Kuhn interior faces)
+//           for N = 3, 4, 5 under active nonlinear LSW & RSF-Aging sliding.
+//   Part 2: 3D bimaterial 1:2:4 LTS discontinuous static equilibrium
+//           q_eq in ker(L_WB) straddling 2.5:1 fault, 1.8:1 oblique interior
+//           interface, and 1:2:4 LTS cluster boundaries + 50-macrostep
+//           near-critical bimaterial barrier test (delta = 1e-4) across
+//           GTS, 2:1 LTS, and 1:2:4 LTS (and high-order N = 3, 4, 5 check).
+//   Part 3: 3D bimaterial 2:1 LTS active nonlinear sliding convergence
+//           (frozen_fwd, frozen_gl, coupled_gl) for N = 3, 4, 5 (Orders 4, 5, 6)
+//           under both LSW and Dieterich-Ruina RSF-Aging friction.
+// ============================================================================
+int run_test_bimaterial_3d(const std::string& out_json) {
+    std::printf("=== Running Test 7 (Paper II P4): 3D Bimaterial FC-WB-ADER-LTS Suite ===\n");
+
+    auto make_bimat_fn = [](int Ky_half, int Kz) {
+        return [Ky_half, Kz](double xc, double yc, double zc, int e,
+                             double& rho_out, double& lam_out, double& mu_out) {
+            int hex_id = e / 6;
+            int j_idx = (hex_id / Kz) % (2 * Ky_half);
+            bool plus_side = (j_idx >= Ky_half);
+            // Exact Z_plus / Z_minus = 2.5 across the curved split fault
+            if (!plus_side) {
+                rho_out = 1.0;
+                lam_out = 1.0;
+                mu_out  = 1.0;
+            } else {
+                rho_out = 2.0;
+                lam_out = 3.125;
+                mu_out  = 3.125;
+            }
+            // Exact 1.8x impedance contrast across oblique 3D interior plane
+            // (cuts diagonal Kuhn tetrahedra away from the immediate fault hex layer)
+            if ((j_idx <= Ky_half - 2 || j_idx >= Ky_half + 1) &&
+                (xc + 0.35 * yc + 0.25 * zc > 0.15)) {
+                rho_out *= 1.5;
+                lam_out *= 2.16;
+                mu_out  *= 2.16;
+            }
+        };
+    };
+
+    auto inspect_mesh_contrasts = [](const TetMesh3D& m,
+                                     double& f_zratio_min, double& f_zratio_max,
+                                     double& int_zratio_max, int& n_bimat_int, int& n_oblique_bimat_int) {
+        f_zratio_min = 1e99;
+        f_zratio_max = 0.0;
+        int_zratio_max = 1.0;
+        n_bimat_int = 0;
+        n_oblique_bimat_int = 0;
+        auto z_s = [&](int e) { return std::sqrt(m.elem_rho[e] * m.elem_mu[e]); };
+        for (int fid = 0; fid < m.num_fault_faces; ++fid) {
+            const auto& fp = m.fault_pairs[fid];
+            double r = z_s(fp.e_plus) / z_s(fp.e_minus);
+            f_zratio_min = std::min(f_zratio_min, r);
+            f_zratio_max = std::max(f_zratio_max, r);
+        }
+        for (int e = 0; e < m.num_elems; ++e) {
+            for (int f = 0; f < 4; ++f) {
+                int ef = e * 4 + f;
+                if (m.face_bc[ef] != BC_INTERIOR) continue;
+                int ep = m.neigh_elem[ef];
+                if (ep < e) continue;
+                double zm = z_s(e), zp = z_s(ep);
+                double r = std::max(zm / zp, zp / zm);
+                int_zratio_max = std::max(int_zratio_max, r);
+                if (std::abs(r - 1.0) > 1e-12) {
+                    ++n_bimat_int;
+                    const double* fg = &m.face_geom[static_cast<std::size_t>(ef) * 4];
+                    int non_zero_comp = (std::abs(fg[0]) > 0.15 ? 1 : 0) +
+                                        (std::abs(fg[1]) > 0.15 ? 1 : 0) +
+                                        (std::abs(fg[2]) > 0.15 ? 1 : 0);
+                    if (non_zero_comp >= 2) ++n_oblique_bimat_int;
+                }
+            }
+        }
+    };
+
+    std::ostringstream js;
+    js << std::scientific << std::setprecision(12);
+    js << "{\n  \"test\": \"bimaterial_3d\",\n";
+
+    double peak_vram_mb = 0.0;
+
+    // ========================================================================
+    // PART 1: Exact 3D Semi-Discrete Bimaterial Energy Identity (N = 3, 4, 5)
+    // ========================================================================
+    std::printf("  --- Part 1: Exact 3D Semi-Discrete Bimaterial Energy Identity (N = 3, 4, 5) ---\n");
+    js << "  \"part1_energy_identity\": [\n";
+    bool first_p1 = true;
+    for (int N : {3, 4, 5}) {
+        TetBasis3D basis(N);
+        const int Np = basis.Np;
+        const int Nfp = basis.Nfp;
+        TetMesh3D mesh = build_graded_fault_box_tet_mesh(
+            /*Kx=*/4, /*Ky_half=*/4, /*Kz=*/3,
+            /*Lx=*/6.0, /*Ly_half=*/6.0, /*Lz=*/4.0,
+            /*grade_y=*/2.2, /*warp_int=*/0.08,
+            basis, /*max_lts_levels=*/1, 1.0, 1.0, 1.0, BC_RIGID_DAMP,
+            make_bimat_fn(4, 3));
+
+        double fz_min = 0.0, fz_max = 0.0, iz_max = 0.0;
+        int nb_int = 0, nobl_int = 0;
+        inspect_mesh_contrasts(mesh, fz_min, fz_max, iz_max, nb_int, nobl_int);
+
+        // Extract exact 2D face mass matrices M2_f = (Mass * LIFT)_{Fmask[f], f}
+        auto ML = matmul(basis.Mass, basis.LIFT, Np, Np, 4 * Nfp);
+        std::array<std::vector<double>, 4> M2_face;
+        for (int f = 0; f < 4; ++f) {
+            M2_face[f].assign(Nfp * Nfp, 0.0);
+            for (int i = 0; i < Nfp; ++i) {
+                int row = basis.Fmask[f * Nfp + i];
+                for (int j = 0; j < Nfp; ++j) {
+                    M2_face[f][i * Nfp + j] = ML[row * (4 * Nfp) + (f * Nfp + j)];
+                }
+            }
+        }
+
+        const std::size_t qsz = static_cast<std::size_t>(mesh.num_elems) * 9 * Np;
+        const std::size_t fpts = static_cast<std::size_t>(mesh.num_fault_faces) * Nfp;
+
+        // Discontinuous multi-element state with compressive normal stress & active oblique shear
+        // (tau0 = 0 identically so physical elastic energy rate equals pure interface/boundary dissipation)
+        std::vector<double> q_state(qsz, 0.0);
+        for (int e = 0; e < mesh.num_elems; ++e) {
+            for (int m = 0; m < Np; ++m) {
+                std::size_t gn = static_cast<std::size_t>(e) * Np + m;
+                double x = mesh.node_x[gn], y = mesh.node_y[gn], z = mesh.node_z[gn];
+                double jump = 0.06 * std::sin(1.7 * double(e + 1) + 0.8 * double(m + 1));
+                q_state[(static_cast<std::size_t>(e) * 9 + 0) * Np + m] =  0.22 * std::sin(0.7 * x + 0.4 * y) + jump;
+                q_state[(static_cast<std::size_t>(e) * 9 + 1) * Np + m] = -0.18 * std::cos(0.5 * y - 0.6 * z) - 0.7 * jump;
+                q_state[(static_cast<std::size_t>(e) * 9 + 2) * Np + m] =  0.15 * std::sin(0.6 * x - 0.5 * z) + 0.5 * jump;
+                q_state[(static_cast<std::size_t>(e) * 9 + 3) * Np + m] = -2.40 + 0.20 * std::cos(0.6 * x) + jump;
+                q_state[(static_cast<std::size_t>(e) * 9 + 4) * Np + m] = -2.60 + 0.18 * std::sin(0.5 * y) - 0.8 * jump;
+                q_state[(static_cast<std::size_t>(e) * 9 + 5) * Np + m] = -2.20 + 0.15 * std::cos(0.7 * z) + 0.6 * jump;
+                q_state[(static_cast<std::size_t>(e) * 9 + 6) * Np + m] =  2.10 + 0.16 * std::cos(0.5 * x + 0.3 * z) + jump;
+                q_state[(static_cast<std::size_t>(e) * 9 + 7) * Np + m] =  0.65 + 0.12 * std::sin(0.6 * y) - 0.5 * jump;
+                q_state[(static_cast<std::size_t>(e) * 9 + 8) * Np + m] = -0.35 + 0.14 * std::cos(0.4 * x - 0.5 * z) + 0.4 * jump;
+            }
+        }
+
+        for (bool use_rsf : {false, true}) {
+            SolverConfig cfg;
+            cfg.flux_mode = "wb";
+            cfg.pred_mode = "fc_ader";
+            cfg.fault_mode = "coupled_gl";
+            cfg.ts_mode = "gts";
+            cfg.max_lts_levels = 1;
+            cfg.cfl = 0.35;
+            cfg.eps = 0.0;
+            cfg.use_rsf = use_rsf;
+            cfg.rsf_a = 0.015; cfg.rsf_b = 0.025; cfg.rsf_V0 = 1.0; cfg.rsf_f0 = 0.55;
+
+            WBAder3DGPU sol(basis, mesh, cfg);
+            peak_vram_mb = std::max(peak_vram_mb, double(sol.allocated_bytes) / (1024.0 * 1024.0));
+
+            std::vector<double> zero_tau0(fpts * 3, 0.0), h_mus(fpts, 0.62), h_mud(fpts, 0.22);
+            std::vector<double> h_Dc(fpts, 0.50), h_C0(fpts, 0.0), h_D0(fpts, 0.08), h_psi0(fpts, 0.62);
+            sol.upload_state(q_state);
+            sol.init_fault_parameters(zero_tau0, h_mus, h_mud, h_Dc, h_C0, h_D0);
+            if (use_rsf) sol.init_rsf_state(h_psi0);
+
+            std::vector<double> h_R;
+            sol.compute_full_residual(h_R, false);
+
+            // 1. Numerical volume energy rate <q, M_E * h_R>
+            long double dE_num = 0.0L;
+            for (int e = 0; e < mesh.num_elems; ++e) {
+                double rho = mesh.elem_rho[e], lam = mesh.elem_lam[e], mu = mesh.elem_mu[e];
+                double J = mesh.elem_metric[static_cast<std::size_t>(e) * 10 + 9];
+                double chi = lam + 2.0 * mu;
+                double denom = chi * chi + lam * chi - 2.0 * lam * lam;
+                double comp_a = (chi + lam) / denom;
+                double comp_b = (-lam) / denom;
+                double inv_mu = 1.0 / mu;
+
+                for (int m = 0; m < Np; ++m) {
+                    double u_m[9];
+                    for (int v = 0; v < 9; ++v)
+                        u_m[v] = q_state[(static_cast<std::size_t>(e) * 9 + v) * Np + m];
+                    double exx = comp_a * u_m[3] + comp_b * (u_m[4] + u_m[5]);
+                    double eyy = comp_a * u_m[4] + comp_b * (u_m[3] + u_m[5]);
+                    double ezz = comp_a * u_m[5] + comp_b * (u_m[3] + u_m[4]);
+                    double gxy = inv_mu * u_m[6];
+                    double gyz = inv_mu * u_m[7];
+                    double gxz = inv_mu * u_m[8];
+
+                    double mr[9] = {0.0};
+                    for (int n = 0; n < Np; ++n) {
+                        double Mmn = basis.Mass[m * Np + n];
+                        for (int v = 0; v < 9; ++v)
+                            mr[v] += Mmn * h_R[(static_cast<std::size_t>(e) * 9 + v) * Np + n];
+                    }
+                    dE_num += static_cast<long double>(J) * (
+                        static_cast<long double>(rho) * (u_m[0]*mr[0] + u_m[1]*mr[1] + u_m[2]*mr[2]) +
+                        static_cast<long double>(exx) * mr[3] +
+                        static_cast<long double>(eyy) * mr[4] +
+                        static_cast<long double>(ezz) * mr[5] +
+                        static_cast<long double>(gxy) * mr[6] +
+                        static_cast<long double>(gyz) * mr[7] +
+                        static_cast<long double>(gxz) * mr[8]);
+                }
+            }
+
+            // 2. Exact theoretical interface + boundary dissipation rate
+            long double dE_int = 0.0L, dE_fault = 0.0L, dE_free = 0.0L, dE_rigid = 0.0L;
+
+            auto mat_imped = [&](int e, double& Zp, double& Zs) {
+                double r = mesh.elem_rho[e], l = mesh.elem_lam[e], m = mesh.elem_mu[e];
+                Zp = std::sqrt(r * (l + 2.0 * m));
+                Zs = std::sqrt(r * m);
+            };
+
+            // 2a. Interior, Free-Surface, and Rigid-Damping faces
+            for (int e = 0; e < mesh.num_elems; ++e) {
+                double J = mesh.elem_metric[static_cast<std::size_t>(e) * 10 + 9];
+                double Zp_m, Zs_m;
+                mat_imped(e, Zp_m, Zs_m);
+                for (int f = 0; f < 4; ++f) {
+                    int ef = e * 4 + f;
+                    int bc = mesh.face_bc[ef];
+                    const double* fg = &mesh.face_geom[static_cast<std::size_t>(ef) * 4];
+                    double nx = fg[0], ny = fg[1], nz = fg[2], fscale = fg[3];
+                    double sJ = J * fscale;
+                    const auto& M2 = M2_face[f];
+
+                    if (bc == BC_INTERIOR) {
+                        int ep = mesh.neigh_elem[ef];
+                        if (ep < e) continue;
+                        double Zp_p, Zs_p;
+                        mat_imped(ep, Zp_p, Zs_p);
+                        double eta_p = Zp_m * (Zp_p / (Zp_m + Zp_p));
+                        double eta_s = Zs_m * (Zs_p / (Zs_m + Zs_p));
+                        std::vector<double> dvn(Nfp), dvtx(Nfp), dvty(Nfp), dvtz(Nfp);
+                        for (int i = 0; i < Nfp; ++i) {
+                            int mM = basis.Fmask[f * Nfp + i];
+                            int mP = mesh.face_mapP[static_cast<std::size_t>(ef) * Nfp + i];
+                            double dvx = q_state[(static_cast<std::size_t>(ep)*9 + 0)*Np + mP] - q_state[(static_cast<std::size_t>(e)*9 + 0)*Np + mM];
+                            double dvy = q_state[(static_cast<std::size_t>(ep)*9 + 1)*Np + mP] - q_state[(static_cast<std::size_t>(e)*9 + 1)*Np + mM];
+                            double dvz = q_state[(static_cast<std::size_t>(ep)*9 + 2)*Np + mP] - q_state[(static_cast<std::size_t>(e)*9 + 2)*Np + mM];
+                            dvn[i] = dvx * nx + dvy * ny + dvz * nz;
+                            dvtx[i] = dvx - dvn[i] * nx;
+                            dvty[i] = dvy - dvn[i] * ny;
+                            dvtz[i] = dvz - dvn[i] * nz;
+                        }
+                        for (int i = 0; i < Nfp; ++i) {
+                            for (int j = 0; j < Nfp; ++j) {
+                                double w = sJ * M2[i * Nfp + j];
+                                dE_int -= static_cast<long double>(w) * (
+                                    eta_p * dvn[i] * dvn[j] +
+                                    eta_s * (dvtx[i]*dvtx[j] + dvty[i]*dvty[j] + dvtz[i]*dvtz[j]));
+                            }
+                        }
+                    } else if (bc == BC_FREE_SURF) {
+                        std::vector<double> Tn(Nfp), Ttx(Nfp), Tty(Nfp), Ttz(Nfp);
+                        for (int i = 0; i < Nfp; ++i) {
+                            int mM = basis.Fmask[f * Nfp + i];
+                            double sxx = q_state[(static_cast<std::size_t>(e)*9 + 3)*Np + mM];
+                            double syy = q_state[(static_cast<std::size_t>(e)*9 + 4)*Np + mM];
+                            double szz = q_state[(static_cast<std::size_t>(e)*9 + 5)*Np + mM];
+                            double sxy = q_state[(static_cast<std::size_t>(e)*9 + 6)*Np + mM];
+                            double syz = q_state[(static_cast<std::size_t>(e)*9 + 7)*Np + mM];
+                            double sxz = q_state[(static_cast<std::size_t>(e)*9 + 8)*Np + mM];
+                            double Tx = sxx*nx + sxy*ny + sxz*nz;
+                            double Ty = sxy*nx + syy*ny + syz*nz;
+                            double Tz = sxz*nx + syz*ny + szz*nz;
+                            Tn[i] = Tx*nx + Ty*ny + Tz*nz;
+                            Ttx[i] = Tx - Tn[i]*nx; Tty[i] = Ty - Tn[i]*ny; Ttz[i] = Tz - Tn[i]*nz;
+                        }
+                        for (int i = 0; i < Nfp; ++i) {
+                            for (int j = 0; j < Nfp; ++j) {
+                                double w = sJ * M2[i * Nfp + j];
+                                dE_free -= static_cast<long double>(w) * (
+                                    (Tn[i] * Tn[j]) / Zp_m +
+                                    (Ttx[i]*Ttx[j] + Tty[i]*Tty[j] + Ttz[i]*Ttz[j]) / Zs_m);
+                            }
+                        }
+                    } else if (bc == BC_RIGID_DAMP) {
+                        std::vector<double> vn(Nfp), vtx(Nfp), vty(Nfp), vtz(Nfp);
+                        for (int i = 0; i < Nfp; ++i) {
+                            int mM = basis.Fmask[f * Nfp + i];
+                            double vx = q_state[(static_cast<std::size_t>(e)*9 + 0)*Np + mM];
+                            double vy = q_state[(static_cast<std::size_t>(e)*9 + 1)*Np + mM];
+                            double vz = q_state[(static_cast<std::size_t>(e)*9 + 2)*Np + mM];
+                            vn[i] = vx*nx + vy*ny + vz*nz;
+                            vtx[i] = vx - vn[i]*nx; vty[i] = vy - vn[i]*ny; vtz[i] = vz - vn[i]*nz;
+                        }
+                        for (int i = 0; i < Nfp; ++i) {
+                            for (int j = 0; j < Nfp; ++j) {
+                                double w = sJ * M2[i * Nfp + j];
+                                dE_rigid -= static_cast<long double>(w) * (
+                                    Zp_m * vn[i] * vn[j] +
+                                    Zs_m * (vtx[i]*vtx[j] + vty[i]*vty[j] + vtz[i]*vtz[j]));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2b. Bimaterial Fault Dissipation (frictional work + minus/plus radiation damping)
+            double min_V_fault = 1e99, max_V_fault = 0.0;
+            for (int fid = 0; fid < mesh.num_fault_faces; ++fid) {
+                const auto& fp = mesh.fault_pairs[fid];
+                int em = fp.e_minus, ep = fp.e_plus, fm = fp.f_minus;
+                double Jm = mesh.elem_metric[static_cast<std::size_t>(em) * 10 + 9];
+                double sJ = Jm * fp.fscale_minus;
+                const auto& M2 = M2_face[fm];
+
+                double Zp_m, Zs_m, Zp_p, Zs_p;
+                mat_imped(em, Zp_m, Zs_m);
+                mat_imped(ep, Zp_p, Zs_p);
+                double nx = fp.nx, ny = fp.ny, nz = fp.nz;
+                double wp_m = Zp_m / (Zp_m + Zp_p);
+                double eta_p = Zp_m * (Zp_p / (Zp_m + Zp_p));
+                double ws_m = Zs_m / (Zs_m + Zs_p);
+                double eta_s = Zs_m * (Zs_p / (Zs_m + Zs_p));
+
+                std::vector<double> Ttx_s(Nfp), Tty_s(Nfp), Ttz_s(Nfp);
+                std::vector<double> Vx_s(Nfp), Vy_s(Nfp), Vz_s(Nfp);
+                std::vector<double> dTn_m(Nfp), dTtx_m(Nfp), dTty_m(Nfp), dTtz_m(Nfp);
+                std::vector<double> dTn_p(Nfp), dTtx_p(Nfp), dTty_p(Nfp), dTtz_p(Nfp);
+
+                for (int i = 0; i < Nfp; ++i) {
+                    std::size_t pf = static_cast<std::size_t>(fid) * Nfp + i;
+                    int mm = mesh.fault_minus_node[pf];
+                    int mp = mesh.fault_plus_node[pf];
+                    double uM[9], uP[9];
+                    for (int v = 0; v < 9; ++v) {
+                        uM[v] = q_state[(static_cast<std::size_t>(em)*9 + v)*Np + mm];
+                        uP[v] = q_state[(static_cast<std::size_t>(ep)*9 + v)*Np + mp];
+                    }
+                    double TMx = uM[3]*nx + uM[6]*ny + uM[8]*nz;
+                    double TMy = uM[6]*nx + uM[4]*ny + uM[7]*nz;
+                    double TMz = uM[8]*nx + uM[7]*ny + uM[5]*nz;
+                    double TPx = uP[3]*nx + uP[6]*ny + uP[8]*nz;
+                    double TPy = uP[6]*nx + uP[4]*ny + uP[7]*nz;
+                    double TPz = uP[8]*nx + uP[7]*ny + uP[5]*nz;
+
+                    double vnM = uM[0]*nx + uM[1]*ny + uM[2]*nz;
+                    double vnP = uP[0]*nx + uP[1]*ny + uP[2]*nz;
+                    double TnM = TMx*nx + TMy*ny + TMz*nz;
+                    double TnP = TPx*nx + TPy*ny + TPz*nz;
+
+                    double Tn_star = TnM + wp_m * (TnP - TnM) + eta_p * (vnP - vnM);
+                    double sigma_n = std::max(0.0, -Tn_star);
+
+                    double vtMx = uM[0] - vnM*nx, vtMy = uM[1] - vnM*ny, vtMz = uM[2] - vnM*nz;
+                    double vtPx = uP[0] - vnP*nx, vtPy = uP[1] - vnP*ny, vtPz = uP[2] - vnP*nz;
+                    double TtMx = TMx - TnM*nx, TtMy = TMy - TnM*ny, TtMz = TMz - TnM*nz;
+                    double TtPx = TPx - TnP*nx, TtPy = TPy - TnP*ny, TtMz_p = TPz - TnP*nz;
+
+                    double tlx = TtMx + ws_m * (TtPx - TtMx) + eta_s * (vtPx - vtMx);
+                    double tly = TtMy + ws_m * (TtPy - TtMy) + eta_s * (vtPy - vtMy);
+                    double tlz = TtMz + ws_m * (TtMz_p - TtMz) + eta_s * (vtPz - vtMz);
+                    double tl_mag = std::sqrt(tlx*tlx + tly*tly + tlz*tlz);
+
+                    double V_mag = 0.0, ts_mag = tl_mag;
+                    if (!use_rsf) {
+                        double frac = std::clamp(h_D0[pf] / h_Dc[pf], 0.0, 1.0);
+                        double tau_c = sigma_n * (h_mus[pf] - (h_mus[pf] - h_mud[pf]) * frac);
+                        if (tl_mag > tau_c && tl_mag > 0.0) {
+                            V_mag = (tl_mag - tau_c) / eta_s;
+                            ts_mag = tau_c;
+                        }
+                    } else {
+                        if (sigma_n > 0.0 && tl_mag > 0.0) {
+                            double a_sn = cfg.rsf_a * sigma_n;
+                            double inv_2V0_e = (0.5 / cfg.rsf_V0) * std::exp(h_psi0[pf] / cfg.rsf_a);
+                            double V = std::min(tl_mag / eta_s,
+                                                (cfg.rsf_V0 / inv_2V0_e) * std::sinh(std::min(tl_mag / a_sn, 60.0)));
+                            for (int it = 0; it < 50; ++it) {
+                                double z = V * inv_2V0_e;
+                                double asinh_z = std::asinh(z);
+                                double F = eta_s * V + a_sn * asinh_z - tl_mag;
+                                double dF = eta_s + a_sn * inv_2V0_e / std::hypot(1.0, z);
+                                double dV = F / dF;
+                                V = std::max(0.0, V - dV);
+                                if (std::abs(dV) <= 1e-15 * (1.0 + V)) break;
+                            }
+                            V_mag = V;
+                            ts_mag = tl_mag - eta_s * V;
+                        }
+                    }
+                    min_V_fault = std::min(min_V_fault, V_mag);
+                    max_V_fault = std::max(max_V_fault, V_mag);
+
+                    double ex = (tl_mag > 0.0) ? (tlx / tl_mag) : 0.0;
+                    double ey = (tl_mag > 0.0) ? (tly / tl_mag) : 0.0;
+                    double ez = (tl_mag > 0.0) ? (tlz / tl_mag) : 0.0;
+
+                    Ttx_s[i] = ts_mag * ex; Tty_s[i] = ts_mag * ey; Ttz_s[i] = ts_mag * ez;
+                    Vx_s[i]  = V_mag * ex;  Vy_s[i]  = V_mag * ey;  Vz_s[i]  = V_mag * ez;
+
+                    dTn_m[i]  = Tn_star - TnM;
+                    dTtx_m[i] = Ttx_s[i] - TtMx; dTty_m[i] = Tty_s[i] - TtMy; dTtz_m[i] = Ttz_s[i] - TtMz;
+
+                    dTn_p[i]  = TnP - Tn_star;
+                    dTtx_p[i] = TtPx - Ttx_s[i]; dTty_p[i] = TtPy - Tty_s[i]; dTtz_p[i] = TtMz_p - Ttz_s[i];
+                }
+
+                for (int i = 0; i < Nfp; ++i) {
+                    for (int j = 0; j < Nfp; ++j) {
+                        double w = sJ * M2[i * Nfp + j];
+                        dE_fault -= static_cast<long double>(w) * (
+                            (Ttx_s[i]*Vx_s[j] + Tty_s[i]*Vy_s[j] + Ttz_s[i]*Vz_s[j]) +
+                            (dTn_m[i]*dTn_m[j]) / Zp_m +
+                            (dTtx_m[i]*dTtx_m[j] + dTty_m[i]*dTty_m[j] + dTtz_m[i]*dTtz_m[j]) / Zs_m +
+                            (dTn_p[i]*dTn_p[j]) / Zp_p +
+                            (dTtx_p[i]*dTtx_p[j] + dTty_p[i]*dTty_p[j] + dTtz_p[i]*dTtz_p[j]) / Zs_p);
+                    }
+                }
+            }
+
+            long double dE_th = dE_int + dE_fault + dE_free + dE_rigid;
+            double abs_err = static_cast<double>(std::abs(dE_num - dE_th));
+            double rel_err = abs_err / std::max(static_cast<double>(std::abs(dE_th)), 1e-30);
+            std::string law = use_rsf ? "rsf_aging" : "lsw";
+
+            std::printf("    [N=%d %-9s] Z_fault=%.2f, Z_int_max=%.2f (%d oblique faces) | dE/dt_num=%.10e, dE/dt_th=%.10e | rel_err=%.3e\n",
+                        N, law.c_str(), fz_max, iz_max, nobl_int,
+                        static_cast<double>(dE_num), static_cast<double>(dE_th), rel_err);
+            if (rel_err > 1.0e-14) {
+                throw std::runtime_error("Part 1 bimaterial energy identity rel_err > 1e-14 at N=" + std::to_string(N));
+            }
+
+            if (!first_p1) js << ",\n";
+            first_p1 = false;
+            js << "    {\n"
+               << "      \"N\": " << N << ", \"friction_law\": \"" << law << "\",\n"
+               << "      \"num_elems\": " << mesh.num_elems << ", \"num_fault_faces\": " << mesh.num_fault_faces << ",\n"
+               << "      \"fault_Z_ratio_min\": " << fz_min << ", \"fault_Z_ratio_max\": " << fz_max << ",\n"
+               << "      \"interior_Z_ratio_max\": " << iz_max << ", \"num_bimaterial_interior_faces\": " << nb_int << ",\n"
+               << "      \"num_oblique_bimaterial_interior_faces\": " << nobl_int << ",\n"
+               << "      \"min_V_fault\": " << min_V_fault << ", \"max_V_fault\": " << max_V_fault << ",\n"
+               << "      \"dE_dt_num\": " << static_cast<double>(dE_num) << ",\n"
+               << "      \"dE_dt_theory\": " << static_cast<double>(dE_th) << ",\n"
+               << "      \"dE_dt_interior\": " << static_cast<double>(dE_int) << ",\n"
+               << "      \"dE_dt_fault\": " << static_cast<double>(dE_fault) << ",\n"
+               << "      \"dE_dt_free_surf\": " << static_cast<double>(dE_free) << ",\n"
+               << "      \"dE_dt_rigid_damp\": " << static_cast<double>(dE_rigid) << ",\n"
+               << "      \"abs_err\": " << abs_err << ",\n"
+               << "      \"rel_err\": " << rel_err << "\n"
+               << "    }";
+        }
+    }
+    js << "\n  ],\n";
+
+    // ========================================================================
+    // PART 2: 3D Bimaterial 1:2:4 LTS Discontinuous Static Equilibrium &
+    //         50-Macrostep Near-Critical Bimaterial Barrier (delta = 1e-4)
+    // ========================================================================
+    std::printf("  --- Part 2: 3D Bimaterial 1:2:4 LTS Equilibrium & Near-Critical Barrier (delta=1e-4) ---\n");
+    {
+        const int N = 3;
+        TetBasis3D basis(N);
+        TetMesh3D mesh_lts4 = build_graded_fault_box_tet_mesh(
+            /*Kx=*/8, /*Ky_half=*/6, /*Kz=*/5,
+            /*Lx=*/12.0, /*Ly_half=*/14.0, /*Lz=*/9.0,
+            /*grade_y=*/3.6, /*warp_int=*/0.08,
+            basis, /*max_lts_levels=*/3, 1.0, 1.0, 1.0, BC_RIGID_DAMP,
+            make_bimat_fn(6, 5));
+        if (mesh_lts4.num_clusters < 3) {
+            throw std::runtime_error("Expected 3-cluster (1:2:4) LTS mesh in Part 2, got " +
+                                     std::to_string(mesh_lts4.num_clusters));
+        }
+        TetMesh3D mesh_lts2 = collapse_lts_clusters(basis, mesh_lts4, 2);
+        TetMesh3D mesh_gts  = collapse_lts_clusters(basis, mesh_lts4, 1);
+
+        double fz_min = 0.0, fz_max = 0.0, iz_max = 0.0;
+        int nb_int = 0, nobl_int = 0;
+        inspect_mesh_contrasts(mesh_lts4, fz_min, fz_max, iz_max, nb_int, nobl_int);
+
+        std::vector<int> cl_counts(mesh_lts4.num_clusters, 0);
+        for (int e = 0; e < mesh_lts4.num_elems; ++e) cl_counts[mesh_lts4.elem_cluster[e]]++;
+
+        const std::size_t fpts = static_cast<std::size_t>(mesh_lts4.num_fault_faces) * basis.Nfp;
+        const std::size_t qsz  = static_cast<std::size_t>(mesh_lts4.num_elems) * 9 * basis.Np;
+
+        // Build exact discontinuous q_eq in ker(L_WB) across:
+        //   Patch A: 2.5:1 curved bimaterial fault
+        //   Patch B: 1.8:1 oblique interior bimaterial interface
+        //   Patch C: 1:2:4 LTS cluster boundaries
+        std::vector<double> q_eq(qsz, 0.0);
+        {
+            SolverConfig pcfg;
+            pcfg.flux_mode = "wb"; pcfg.pred_mode = "fc_ader"; pcfg.fault_mode = "coupled_gl";
+            pcfg.ts_mode = "gts"; pcfg.max_lts_levels = 1; pcfg.cfl = 0.36; pcfg.eps = 0.0;
+            WBAder3DGPU probe(basis, mesh_gts, pcfg);
+            peak_vram_mb = std::max(peak_vram_mb, double(probe.allocated_bytes) / (1024.0 * 1024.0));
+
+            std::vector<double> zero_tau0(fpts * 3, 0.0), lock_mus(fpts, 1.0e6), lock_mud(fpts, 0.50);
+            std::vector<double> lock_Dc(fpts, 0.40), lock_C0(fpts, 1.0e18);
+            probe.init_fault_parameters(zero_tau0, lock_mus, lock_mud, lock_Dc, lock_C0);
+            probe.upload_state(q_eq);
+
+            // Locate centroid of an oblique interior bimaterial face & a cluster-2 boundary
+            double xb_int = 1.5, yb_int = -2.0, zb_int = -4.5;
+            for (int e = 0; e < mesh_lts4.num_elems; ++e) {
+                for (int f = 0; f < 4; ++f) {
+                    int ef = e * 4 + f;
+                    if (mesh_lts4.face_bc[ef] != BC_INTERIOR) continue;
+                    int ep = mesh_lts4.neigh_elem[ef];
+                    if (ep < 0) continue;
+                    if (std::abs(mesh_lts4.elem_rho[e] - mesh_lts4.elem_rho[ep]) > 0.1) {
+                        double cx = 0.0, cy = 0.0, cz = 0.0;
+                        for (int v = 0; v < 4; ++v) {
+                            cx += 0.25 * mesh_lts4.verts[mesh_lts4.elem_verts[e][v]][0];
+                            cy += 0.25 * mesh_lts4.verts[mesh_lts4.elem_verts[e][v]][1];
+                            cz += 0.25 * mesh_lts4.verts[mesh_lts4.elem_verts[e][v]][2];
+                        }
+                        if (cz < -2.5 && cz > -6.5 && std::abs(cx) < 3.5 && std::abs(cy) < 6.0) {
+                            xb_int = cx; yb_int = cy; zb_int = cz;
+                            break;
+                        }
+                    }
+                }
+            }
+            double yc_cf = 4.5;
+            for (int e = 0; e < mesh_lts4.num_elems; ++e) {
+                if (mesh_lts4.elem_cluster[e] == 2) {
+                    double cy = 0.0;
+                    for (int v = 0; v < 4; ++v) cy += 0.25 * mesh_lts4.verts[mesh_lts4.elem_verts[e][v]][1];
+                    if (cy > 0.0) yc_cf = std::min(yc_cf, cy);
+                }
+            }
+
+            auto add_bimat_wb_patch = [&](double xt, double yt, double zt, int Kp_target, uint64_t seed) {
+                std::vector<std::pair<double, int>> cand;
+                for (int e = 0; e < mesh_gts.num_elems; ++e) {
+                    bool touch_outer = false;
+                    for (int f = 0; f < 4; ++f) {
+                        int bc = mesh_gts.face_bc[e * 4 + f];
+                        if (bc == BC_FREE_SURF || bc == BC_RIGID_DAMP || bc == BC_ABSORBING) touch_outer = true;
+                    }
+                    if (touch_outer) continue;
+                    double cx = 0.0, cy = 0.0, cz = 0.0;
+                    for (int v = 0; v < 4; ++v) {
+                        cx += 0.25 * mesh_gts.verts[mesh_gts.elem_verts[e][v]][0];
+                        cy += 0.25 * mesh_gts.verts[mesh_gts.elem_verts[e][v]][1];
+                        cz += 0.25 * mesh_gts.verts[mesh_gts.elem_verts[e][v]][2];
+                    }
+                    double d2 = (cx - xt)*(cx - xt) + 1.6*(cy - yt)*(cy - yt) + (cz - zt)*(cz - zt);
+                    cand.push_back({d2, e});
+                }
+                std::sort(cand.begin(), cand.end());
+                int Kp = std::min(Kp_target, static_cast<int>(cand.size()));
+                std::vector<int> patch_elems(Kp), aff_set;
+                for (int k = 0; k < Kp; ++k) {
+                    int pe = cand[k].second;
+                    patch_elems[k] = pe;
+                    aff_set.push_back(pe);
+                    for (int f = 0; f < 4; ++f) {
+                        int nb = mesh_gts.neigh_elem[pe * 4 + f];
+                        if (nb >= 0) aff_set.push_back(nb);
+                    }
+                }
+                std::sort(aff_set.begin(), aff_set.end());
+                aff_set.erase(std::unique(aff_set.begin(), aff_set.end()), aff_set.end());
+
+                const int Ka = static_cast<int>(aff_set.size());
+                const int Np = basis.Np;
+                const int n_col = 6 * Kp * Np;
+                const int n_aff_rows = 9 * Ka * Np;
+                std::vector<double> M_rm(static_cast<std::size_t>(n_aff_rows) * n_col, 0.0);
+                std::vector<double> r_col;
+                const double one = 1.0, zero = 0.0;
+                for (int col = 0; col < n_col; ++col) {
+                    int sv = col / (Kp * Np);
+                    int rem = col % (Kp * Np);
+                    int pe = patch_elems[rem / Np];
+                    int pm = rem % Np;
+                    std::size_t gidx = (static_cast<std::size_t>(pe) * 9 + (3 + sv)) * Np + pm;
+                    CUDA_CHECK(cudaMemcpy(probe.d_Q + gidx, &one, sizeof(double), cudaMemcpyHostToDevice));
+                    probe.compute_full_residual(r_col, false);
+                    CUDA_CHECK(cudaMemcpy(probe.d_Q + gidx, &zero, sizeof(double), cudaMemcpyHostToDevice));
+                    for (int ai = 0; ai < Ka; ++ai) {
+                        int ae = aff_set[ai];
+                        for (int v = 0; v < 9; ++v)
+                            for (int m = 0; m < Np; ++m)
+                                M_rm[static_cast<std::size_t>((ai * 9 + v) * Np + m) * n_col + col] =
+                                    r_col[(static_cast<std::size_t>(ae) * 9 + v) * Np + m];
+                    }
+                }
+                std::vector<std::vector<double>> Qbasis;
+                Qbasis.reserve(n_col);
+                double max_row_nrm = 0.0;
+                std::vector<double> row_nrms(n_aff_rows, 0.0);
+                for (int r = 0; r < n_aff_rows; ++r) {
+                    long double s2 = 0.0L;
+                    const double* rp = &M_rm[static_cast<std::size_t>(r) * n_col];
+                    for (int c = 0; c < n_col; ++c) s2 += static_cast<long double>(rp[c]) * rp[c];
+                    row_nrms[r] = static_cast<double>(std::sqrt(s2));
+                    max_row_nrm = std::max(max_row_nrm, row_nrms[r]);
+                }
+                for (int r = 0; r < n_aff_rows; ++r) {
+                    if (row_nrms[r] < 1.0e-15 * max_row_nrm) continue;
+                    std::vector<double> vec(&M_rm[static_cast<std::size_t>(r) * n_col],
+                                            &M_rm[static_cast<std::size_t>(r) * n_col] + n_col);
+                    for (int pass = 0; pass < 3; ++pass) {
+                        for (const auto& qv : Qbasis) {
+                            long double dot = 0.0L;
+                            for (int c = 0; c < n_col; ++c) dot += static_cast<long double>(vec[c]) * qv[c];
+                            double d = static_cast<double>(dot);
+                            for (int c = 0; c < n_col; ++c) vec[c] -= d * qv[c];
+                        }
+                    }
+                    long double s2 = 0.0L;
+                    for (int c = 0; c < n_col; ++c) s2 += static_cast<long double>(vec[c]) * vec[c];
+                    double nrm = static_cast<double>(std::sqrt(s2));
+                    if (nrm > 1.0e-14 * row_nrms[r]) {
+                        double inv = 1.0 / nrm;
+                        for (int c = 0; c < n_col; ++c) vec[c] *= inv;
+                        Qbasis.push_back(std::move(vec));
+                    }
+                }
+                std::mt19937_64 rng(seed);
+                std::normal_distribution<double> ndist(0.0, 1.0);
+                std::vector<double> s_eq(n_col, 0.0);
+                for (int c = 0; c < n_col; ++c) s_eq[c] = 0.25 * ndist(rng);
+                for (int pass = 0; pass < 3; ++pass) {
+                    for (const auto& qv : Qbasis) {
+                        long double dot = 0.0L;
+                        for (int c = 0; c < n_col; ++c) dot += static_cast<long double>(s_eq[c]) * qv[c];
+                        double d = static_cast<double>(dot);
+                        for (int c = 0; c < n_col; ++c) s_eq[c] -= d * qv[c];
+                    }
+                }
+                for (int col = 0; col < n_col; ++col) {
+                    int sv = col / (Kp * Np);
+                    int rem = col % (Kp * Np);
+                    int pe = patch_elems[rem / Np];
+                    int pm = rem % Np;
+                    q_eq[(static_cast<std::size_t>(pe) * 9 + (3 + sv)) * Np + pm] += s_eq[col];
+                }
+                std::printf("    Built 3D bimaterial WB patch (Kp=%d tets, rank=%d, null_dim=%d)\n",
+                            Kp, static_cast<int>(Qbasis.size()), n_col - static_cast<int>(Qbasis.size()));
+            };
+
+            add_bimat_wb_patch(0.0, 0.0, -4.5, 22, 2026113001ULL);        // Straddles 2.5:1 bimaterial fault!
+            add_bimat_wb_patch(xb_int, yb_int, zb_int, 22, 2026113002ULL);// Straddles 1.8:1 oblique interior interface!
+            add_bimat_wb_patch(0.0, yc_cf, -4.5, 20, 2026113003ULL);      // Straddles 1:2:4 LTS cluster boundaries!
+        }
+
+        double sig_scale = 0.0;
+        for (double v : q_eq) sig_scale = std::max(sig_scale, std::abs(v));
+        if (sig_scale > 0.0) {
+            double sc = 0.25 / sig_scale;
+            for (double& v : q_eq) v *= sc;
+            sig_scale = 0.25;
+        }
+
+        // Verify non-trivial tangential stress jumps across BOTH bimaterial fault AND oblique bimaterial interior faces
+        double max_fault_sig_jump = 0.0, max_bimat_int_sig_jump = 0.0;
+        for (int fid = 0; fid < mesh_lts4.num_fault_faces; ++fid) {
+            const auto& fp = mesh_lts4.fault_pairs[fid];
+            for (int i = 0; i < basis.Nfp; ++i) {
+                std::size_t pf = static_cast<std::size_t>(fid) * basis.Nfp + i;
+                int mm = mesh_lts4.fault_minus_node[pf], mp = mesh_lts4.fault_plus_node[pf];
+                for (int v = 3; v < 9; ++v) {
+                    double d = std::abs(q_eq[(static_cast<std::size_t>(fp.e_plus)*9 + v)*basis.Np + mp] -
+                                        q_eq[(static_cast<std::size_t>(fp.e_minus)*9 + v)*basis.Np + mm]);
+                    max_fault_sig_jump = std::max(max_fault_sig_jump, d);
+                }
+            }
+        }
+        for (int e = 0; e < mesh_lts4.num_elems; ++e) {
+            for (int f = 0; f < 4; ++f) {
+                int ef = e * 4 + f;
+                if (mesh_lts4.face_bc[ef] != BC_INTERIOR) continue;
+                int ep = mesh_lts4.neigh_elem[ef];
+                if (ep < e) continue;
+                if (std::abs(mesh_lts4.elem_rho[e] - mesh_lts4.elem_rho[ep]) < 0.1) continue;
+                for (int i = 0; i < basis.Nfp; ++i) {
+                    int mM = basis.Fmask[f * basis.Nfp + i];
+                    int mP = mesh_lts4.face_mapP[static_cast<std::size_t>(ef) * basis.Nfp + i];
+                    for (int v = 3; v < 9; ++v) {
+                        double d = std::abs(q_eq[(static_cast<std::size_t>(ep)*9 + v)*basis.Np + mP] -
+                                            q_eq[(static_cast<std::size_t>(e)*9 + v)*basis.Np + mM]);
+                        max_bimat_int_sig_jump = std::max(max_bimat_int_sig_jump, d);
+                    }
+                }
+            }
+        }
+
+        // Set background fault prestress & evaluate exact equilibrium traction Ttot_eq
+        std::vector<double> h_tau0(fpts * 3, 0.0), h_mus_lock(fpts, 10.0), h_mud(fpts, 0.525);
+        std::vector<double> h_Dc(fpts, 0.40), h_C0(fpts, 0.0), D_zero(fpts, 0.0), Ttot_eq(fpts * 3, 0.0);
+        for (int fid = 0; fid < mesh_lts4.num_fault_faces; ++fid) {
+            const auto& fp = mesh_lts4.fault_pairs[fid];
+            double tx = 1.0 - fp.nx * fp.nx, ty = -fp.nx * fp.ny, tz = -fp.nx * fp.nz;
+            double tn = std::sqrt(tx*tx + ty*ty + tz*tz);
+            tx /= tn; ty /= tn; tz /= tn;
+            for (int i = 0; i < basis.Nfp; ++i) {
+                std::size_t pf = static_cast<std::size_t>(fid) * basis.Nfp + i;
+                double sn0 = -1.20;
+                double ts0 = 0.72;
+                h_tau0[pf * 3 + 0] = sn0 * fp.nx + ts0 * tx;
+                h_tau0[pf * 3 + 1] = sn0 * fp.ny + ts0 * ty;
+                h_tau0[pf * 3 + 2] = sn0 * fp.nz + ts0 * tz;
+            }
+        }
+
+        double res_wb_inf = 0.0, res_loc_inf = 0.0, res_upw_inf = 0.0;
+        {
+            SolverConfig ccfg;
+            ccfg.flux_mode = "wb"; ccfg.pred_mode = "fc_ader"; ccfg.fault_mode = "coupled_gl";
+            ccfg.ts_mode = "gts"; ccfg.max_lts_levels = 1; ccfg.cfl = 0.36; ccfg.eps = 0.0;
+            WBAder3DGPU chk(basis, mesh_gts, ccfg);
+            chk.upload_state(q_eq);
+            chk.init_fault_parameters(h_tau0, h_mus_lock, h_mud, h_Dc, h_C0, D_zero);
+
+            std::vector<double> h_R, h_Rloc, h_Rupw, Dt, Vt, rtt, pvt;
+            chk.compute_full_residual(h_R, false);
+            for (double v : h_R) res_wb_inf = std::max(res_wb_inf, std::abs(v));
+            chk.download_fault_state(Dt, Vt, rtt, pvt, nullptr, &Ttot_eq);
+
+            chk.compute_full_residual(h_Rloc, true);
+            for (double v : h_Rloc) res_loc_inf = std::max(res_loc_inf, std::abs(v));
+
+            chk.cfg.flux_mode = "upwind";
+            chk.compute_full_residual(h_Rupw, false);
+            for (double v : h_Rupw) res_upw_inf = std::max(res_upw_inf, std::abs(v));
+        }
+
+        std::printf("    Bimaterial q_eq: ||sigma||=%.3e, fault_jump=%.3e, bimat_int_jump=%.3e | ||L_WB||/||s||=%.3e, ||L_loc||/||s||=%.3e, ||L_upw||/||s||=%.3e\n",
+                    sig_scale, max_fault_sig_jump, max_bimat_int_sig_jump,
+                    res_wb_inf / sig_scale, res_loc_inf / sig_scale, res_upw_inf / sig_scale);
+
+        js << "  \"part2_bimaterial_equilibrium_and_barrier\": {\n"
+           << "    \"num_elems\": " << mesh_lts4.num_elems << ", \"num_fault_faces\": " << mesh_lts4.num_fault_faces << ",\n"
+           << "    \"num_clusters\": " << mesh_lts4.num_clusters << ", \"cluster_counts\": ["
+           << cl_counts[0] << ", " << cl_counts[1] << ", " << cl_counts[2] << "],\n"
+           << "    \"fault_Z_ratio\": " << fz_max << ", \"interior_Z_ratio_max\": " << iz_max << ",\n"
+           << "    \"sigma_scale\": " << sig_scale << ",\n"
+           << "    \"max_fault_sigma_jump\": " << max_fault_sig_jump << ",\n"
+           << "    \"max_bimaterial_interior_sigma_jump\": " << max_bimat_int_sig_jump << ",\n"
+           << "    \"res_wb_scaled\": " << (res_wb_inf / sig_scale) << ",\n"
+           << "    \"res_loc_scaled\": " << (res_loc_inf / sig_scale) << ",\n"
+           << "    \"res_upwind_scaled\": " << (res_upw_inf / sig_scale) << ",\n"
+           << "    \"one_step_cfl_scan\": {\n";
+
+        // 2A. 1-macrostep CFL scan across GTS, 2:1 LTS, and 1:2:4 LTS
+        const std::vector<double> cfl_scan = {0.025, 0.05, 0.10, 0.20, 0.36};
+        struct FPMode { std::string name, flux, pred, fault; int lv; };
+        const std::vector<FPMode> fp_modes = {
+            {"wb_local_ck_GTS",     "wb",     "local_ck", "frozen_fwd", 1},
+            {"upwind_local_ck_GTS", "upwind", "local_ck", "frozen_fwd", 1},
+            {"wb_fc_ader_GTS",      "wb",     "fc_ader",  "coupled_gl", 1},
+            {"wb_fc_ader_LTS2",     "wb",     "fc_ader",  "coupled_gl", 2},
+            {"wb_fc_ader_LTS4",     "wb",     "fc_ader",  "coupled_gl", 3}
+        };
+        for (std::size_t mi = 0; mi < fp_modes.size(); ++mi) {
+            const auto& fm = fp_modes[mi];
+            const TetMesh3D& m_use = (fm.lv == 3) ? mesh_lts4 : ((fm.lv == 2) ? mesh_lts2 : mesh_gts);
+            js << "      \"" << fm.name << "\": [\n";
+            double prev_drift = 0.0, prev_cfl = 0.0;
+            for (std::size_t ci = 0; ci < cfl_scan.size(); ++ci) {
+                double cfl_v = cfl_scan[ci];
+                SolverConfig sc;
+                sc.flux_mode = fm.flux; sc.pred_mode = fm.pred; sc.fault_mode = fm.fault;
+                sc.ts_mode = (fm.lv > 1) ? "lts" : "gts";
+                sc.max_lts_levels = fm.lv; sc.cfl = cfl_v; sc.eps = 0.0;
+                WBAder3DGPU sol(basis, m_use, sc);
+                sol.upload_state(q_eq);
+                sol.init_fault_parameters(h_tau0, h_mus_lock, h_mud, h_Dc, h_C0, D_zero);
+                sol.step_macro(0.0);
+                std::vector<double> q1;
+                sol.download_state(q1);
+                double max_dq = 0.0;
+                for (std::size_t i = 0; i < qsz; ++i) max_dq = std::max(max_dq, std::abs(q1[i] - q_eq[i]));
+                double rel_drift = max_dq / sig_scale;
+                double ratio = (ci > 0 && prev_drift > 1e-30) ? (rel_drift / prev_drift) : 0.0;
+                double rate = (ci > 0 && prev_drift > 1e-30 && rel_drift > 1e-30)
+                              ? (std::log(rel_drift / prev_drift) / std::log(cfl_v / prev_cfl)) : 0.0;
+                prev_drift = rel_drift; prev_cfl = cfl_v;
+                if (ci + 1 == cfl_scan.size()) {
+                    std::printf("    1-step %-20s (CFL=%.3f, cl=%d): rel_drift = %.3e (last_ratio=%.3fx)\n",
+                                fm.name.c_str(), cfl_v, m_use.num_clusters, rel_drift, ratio);
+                }
+                js << "        {\"cfl\": " << cfl_v << ", \"rel_drift\": " << rel_drift
+                   << ", \"ratio\": " << ratio << ", \"rate\": " << rate << "}"
+                   << (ci + 1 < cfl_scan.size() ? "," : "") << "\n";
+            }
+            js << "      ]" << (mi + 1 < fp_modes.size() ? "," : "") << "\n";
+        }
+        js << "    },\n";
+
+        // 2B. 50-macrostep Near-Critical 3D Bimaterial Barrier Test (delta = 1e-4)
+        const double delta_margin = 1.0e-4;
+        std::vector<double> h_mus_crit(fpts, 0.65);
+        for (int fid = 0; fid < mesh_lts4.num_fault_faces; ++fid) {
+            const auto& fp = mesh_lts4.fault_pairs[fid];
+            for (int i = 0; i < basis.Nfp; ++i) {
+                std::size_t pf = static_cast<std::size_t>(fid) * basis.Nfp + i;
+                double Tx = Ttot_eq[pf * 3 + 0], Ty = Ttot_eq[pf * 3 + 1], Tz = Ttot_eq[pf * 3 + 2];
+                double Tn = Tx * fp.nx + Ty * fp.ny + Tz * fp.nz;
+                double Ttx = Tx - Tn * fp.nx, Tty = Ty - Tn * fp.ny, Ttz = Tz - Tn * fp.nz;
+                double tau_eq = std::sqrt(Ttx*Ttx + Tty*Tty + Ttz*Ttz);
+                double sn_eq  = std::max(0.1, -Tn);
+                h_mus_crit[pf] = (tau_eq / sn_eq) * (1.0 + delta_margin);
+                h_mud[pf] = 0.70 * h_mus_crit[pf];
+            }
+        }
+
+        struct BarrierCase { std::string name, flux, pred, fault; int lv; double cfl; int macros; };
+        const std::vector<BarrierCase> bcases = {
+            {"wb_local_ck_GTS_cfl005",     "wb",     "local_ck", "frozen_fwd", 1, 0.05, 50},
+            {"wb_local_ck_LTS4_cfl036",    "wb",     "local_ck", "frozen_fwd", 3, 0.36, 50},
+            {"upwind_local_ck_LTS4_cfl036","upwind", "local_ck", "frozen_fwd", 3, 0.36, 50},
+            {"wb_fc_ader_GTS_cfl036",      "wb",     "fc_ader",  "coupled_gl", 1, 0.36, 50},
+            {"wb_fc_ader_LTS2_cfl036",     "wb",     "fc_ader",  "coupled_gl", 2, 0.36, 50},
+            {"wb_fc_ader_LTS4_cfl036",     "wb",     "fc_ader",  "coupled_gl", 3, 0.36, 50}
+        };
+
+        js << "    \"near_critical_barrier_50macros\": [\n";
+        for (std::size_t bi = 0; bi < bcases.size(); ++bi) {
+            const auto& bc = bcases[bi];
+            const TetMesh3D& m_use = (bc.lv == 3) ? mesh_lts4 : ((bc.lv == 2) ? mesh_lts2 : mesh_gts);
+            SolverConfig sc;
+            sc.flux_mode = bc.flux; sc.pred_mode = bc.pred; sc.fault_mode = bc.fault;
+            sc.ts_mode = (bc.lv > 1) ? "lts" : "gts";
+            sc.max_lts_levels = bc.lv; sc.cfl = bc.cfl; sc.eps = 0.0;
+            WBAder3DGPU sol(basis, m_use, sc);
+            sol.upload_state(q_eq);
+            sol.init_fault_parameters(h_tau0, h_mus_crit, h_mud, h_Dc, h_C0, D_zero);
+
+            double dt_mac = sol.dt0 * double(1 << (m_use.num_clusters - 1));
+            bool blew_up = false;
+            int done = 0;
+            for (int s = 0; s < bc.macros; ++s) {
+                sol.step_macro(s * dt_mac);
+                done = s + 1;
+                if (done % 5 == 0 || done == bc.macros) {
+                    StepStats st = sol.compute_stats();
+                    if (!std::isfinite(st.max_abs_sigma) || st.max_abs_sigma > 1.0e6) {
+                        blew_up = true;
+                        break;
+                    }
+                }
+            }
+            std::vector<double> q_fin, D_fin, V_fin, rt_fin, pv_fin;
+            sol.download_state(q_fin);
+            sol.download_fault_state(D_fin, V_fin, rt_fin, pv_fin);
+            double max_dq = 0.0, max_v = 0.0, max_slip = 0.0;
+            for (std::size_t e = 0; e < static_cast<std::size_t>(m_use.num_elems); ++e) {
+                for (int v = 0; v < 9; ++v) {
+                    for (int m = 0; m < basis.Np; ++m) {
+                        std::size_t idx = (e * 9 + v) * basis.Np + m;
+                        double dq = std::abs(q_fin[idx] - q_eq[idx]);
+                        max_dq = std::max(max_dq, dq);
+                        if (v < 3) max_v = std::max(max_v, std::abs(q_fin[idx]));
+                    }
+                }
+            }
+            int slipped_pts = 0;
+            for (double d : D_fin) {
+                max_slip = std::max(max_slip, d);
+                if (d > 0.0) ++slipped_pts;
+            }
+            double rel_drift = max_dq / sig_scale;
+            std::printf("    50-macro %-28s: macros=%2d, blew_up=%d | rel_drift=%.3e | max|v|=%.3e | max_slip=%.6e m (%d/%zu pts)\n",
+                        bc.name.c_str(), done, blew_up ? 1 : 0, rel_drift, max_v, max_slip, slipped_pts, fpts);
+
+            if (bc.pred == "fc_ader" && (blew_up || max_slip > 0.0 || rel_drift > 1.0e-12)) {
+                throw std::runtime_error("FC-WB-ADER failed bimaterial barrier invariance in " + bc.name);
+            }
+
+            js << "      {\"name\": \"" << bc.name << "\", \"num_clusters\": " << m_use.num_clusters
+               << ", \"cfl\": " << bc.cfl << ", \"macros_done\": " << done
+               << ", \"blew_up\": " << (blew_up ? "true" : "false")
+               << ", \"rel_sigma_drift\": " << rel_drift
+               << ", \"max_abs_v\": " << max_v
+               << ", \"max_spurious_slip_m\": " << max_slip
+               << ", \"slipped_fault_nodes\": " << slipped_pts << "}"
+               << (bi + 1 < bcases.size() ? "," : "") << "\n";
+        }
+        js << "    ],\n";
+
+        // 2C. High-Order N = 4, 5 (O5/O6 stabilized c_k, eps=0) 1:2:4 LTS Bimaterial Equilibrium Check
+        js << "    \"high_order_lts4_equilibrium_check\": [\n";
+        bool first_ho = true;
+        for (int N_ho : {4, 5}) {
+            TetBasis3D b_ho(N_ho);
+            TetMesh3D m_ho4 = build_graded_fault_box_tet_mesh(
+                /*Kx=*/5, /*Ky_half=*/5, /*Kz=*/3,
+                /*Lx=*/10.0, /*Ly_half=*/13.0, /*Lz=*/6.0,
+                /*grade_y=*/3.8, /*warp_int=*/0.08,
+                b_ho, /*max_lts_levels=*/3, 1.0, 1.0, 1.0, BC_RIGID_DAMP,
+                make_bimat_fn(5, 3));
+            TetMesh3D m_ho1 = collapse_lts_clusters(b_ho, m_ho4, 1);
+
+            const std::size_t fpts_ho = static_cast<std::size_t>(m_ho4.num_fault_faces) * b_ho.Nfp;
+            const std::size_t qsz_ho  = static_cast<std::size_t>(m_ho4.num_elems) * 9 * b_ho.Np;
+            std::vector<double> q_ho(qsz_ho, 0.0);
+
+            // Compact interior patch straddling the 2.5:1 curved bimaterial fault
+            {
+                SolverConfig pcfg;
+                pcfg.flux_mode = "wb"; pcfg.pred_mode = "fc_ader"; pcfg.fault_mode = "coupled_gl";
+                pcfg.ts_mode = "gts"; pcfg.max_lts_levels = 1; pcfg.cfl = 0.35; pcfg.eps = 0.0;
+                WBAder3DGPU probe(b_ho, m_ho1, pcfg);
+                peak_vram_mb = std::max(peak_vram_mb, double(probe.allocated_bytes) / (1024.0 * 1024.0));
+                std::vector<double> ztau(fpts_ho * 3, 0.0), lmus(fpts_ho, 1e6), lmud(fpts_ho, 0.5), lDc(fpts_ho, 0.4), lC0(fpts_ho, 1e18);
+                probe.init_fault_parameters(ztau, lmus, lmud, lDc, lC0);
+                probe.upload_state(q_ho);
+
+                std::vector<std::pair<double, int>> cand;
+                for (int e = 0; e < m_ho1.num_elems; ++e) {
+                    bool touch = false;
+                    for (int f = 0; f < 4; ++f) {
+                        int bc = m_ho1.face_bc[e * 4 + f];
+                        if (bc == BC_FREE_SURF || bc == BC_RIGID_DAMP || bc == BC_ABSORBING) touch = true;
+                    }
+                    if (touch) continue;
+                    double cx = 0.0, cy = 0.0, cz = 0.0;
+                    for (int v = 0; v < 4; ++v) {
+                        cx += 0.25 * m_ho1.verts[m_ho1.elem_verts[e][v]][0];
+                        cy += 0.25 * m_ho1.verts[m_ho1.elem_verts[e][v]][1];
+                        cz += 0.25 * m_ho1.verts[m_ho1.elem_verts[e][v]][2];
+                    }
+                    cand.push_back({cx*cx + 2.0*cy*cy + (cz + 3.0)*(cz + 3.0), e});
+                }
+                std::sort(cand.begin(), cand.end());
+                int Kp = std::min((N_ho == 4) ? 10 : 8, static_cast<int>(cand.size()));
+                std::vector<int> pe_list(Kp), aff;
+                for (int k = 0; k < Kp; ++k) {
+                    pe_list[k] = cand[k].second;
+                    aff.push_back(pe_list[k]);
+                    for (int f = 0; f < 4; ++f) {
+                        int nb = m_ho1.neigh_elem[pe_list[k] * 4 + f];
+                        if (nb >= 0) aff.push_back(nb);
+                    }
+                }
+                std::sort(aff.begin(), aff.end());
+                aff.erase(std::unique(aff.begin(), aff.end()), aff.end());
+                const int Ka = static_cast<int>(aff.size());
+                const int Np = b_ho.Np;
+                const int n_col = 6 * Kp * Np;
+                const int n_rows = 9 * Ka * Np;
+                std::vector<double> M_rm(static_cast<std::size_t>(n_rows) * n_col, 0.0), r_col;
+                const double one = 1.0, zero = 0.0;
+                for (int col = 0; col < n_col; ++col) {
+                    int sv = col / (Kp * Np), rem = col % (Kp * Np);
+                    int pe = pe_list[rem / Np], pm = rem % Np;
+                    std::size_t gidx = (static_cast<std::size_t>(pe) * 9 + (3 + sv)) * Np + pm;
+                    CUDA_CHECK(cudaMemcpy(probe.d_Q + gidx, &one, sizeof(double), cudaMemcpyHostToDevice));
+                    probe.compute_full_residual(r_col, false);
+                    CUDA_CHECK(cudaMemcpy(probe.d_Q + gidx, &zero, sizeof(double), cudaMemcpyHostToDevice));
+                    for (int ai = 0; ai < Ka; ++ai)
+                        for (int v = 0; v < 9; ++v)
+                            for (int m = 0; m < Np; ++m)
+                                M_rm[static_cast<std::size_t>((ai * 9 + v) * Np + m) * n_col + col] =
+                                    r_col[(static_cast<std::size_t>(aff[ai]) * 9 + v) * Np + m];
+                }
+                std::vector<std::vector<double>> Qbasis;
+                double max_rn = 0.0;
+                std::vector<double> rn(n_rows, 0.0);
+                for (int r = 0; r < n_rows; ++r) {
+                    long double s2 = 0.0L;
+                    const double* rp = &M_rm[static_cast<std::size_t>(r) * n_col];
+                    for (int c = 0; c < n_col; ++c) s2 += static_cast<long double>(rp[c]) * rp[c];
+                    rn[r] = static_cast<double>(std::sqrt(s2));
+                    max_rn = std::max(max_rn, rn[r]);
+                }
+                for (int r = 0; r < n_rows; ++r) {
+                    if (rn[r] < 1e-15 * max_rn) continue;
+                    std::vector<double> vec(&M_rm[static_cast<std::size_t>(r) * n_col],
+                                            &M_rm[static_cast<std::size_t>(r) * n_col] + n_col);
+                    for (int pass = 0; pass < 3; ++pass)
+                        for (const auto& qv : Qbasis) {
+                            long double dot = 0.0L;
+                            for (int c = 0; c < n_col; ++c) dot += static_cast<long double>(vec[c]) * qv[c];
+                            double d = static_cast<double>(dot);
+                            for (int c = 0; c < n_col; ++c) vec[c] -= d * qv[c];
+                        }
+                    long double s2 = 0.0L;
+                    for (int c = 0; c < n_col; ++c) s2 += static_cast<long double>(vec[c]) * vec[c];
+                    double nrm = static_cast<double>(std::sqrt(s2));
+                    if (nrm > 1e-14 * rn[r]) {
+                        for (int c = 0; c < n_col; ++c) vec[c] /= nrm;
+                        Qbasis.push_back(std::move(vec));
+                    }
+                }
+                std::mt19937_64 rng(2026113010ULL + N_ho);
+                std::normal_distribution<double> nd(0.0, 1.0);
+                std::vector<double> s_eq(n_col, 0.0);
+                for (int c = 0; c < n_col; ++c) s_eq[c] = 0.25 * nd(rng);
+                for (int pass = 0; pass < 3; ++pass)
+                    for (const auto& qv : Qbasis) {
+                        long double dot = 0.0L;
+                        for (int c = 0; c < n_col; ++c) dot += static_cast<long double>(s_eq[c]) * qv[c];
+                        double d = static_cast<double>(dot);
+                        for (int c = 0; c < n_col; ++c) s_eq[c] -= d * qv[c];
+                    }
+                for (int col = 0; col < n_col; ++col) {
+                    int sv = col / (Kp * Np), rem = col % (Kp * Np);
+                    q_ho[(static_cast<std::size_t>(pe_list[rem / Np]) * 9 + (3 + sv)) * Np + (rem % Np)] += s_eq[col];
+                }
+            }
+            double sc_ho = 0.0;
+            for (double v : q_ho) sc_ho = std::max(sc_ho, std::abs(v));
+            for (double& v : q_ho) v *= (0.25 / sc_ho);
+            sc_ho = 0.25;
+
+            std::vector<double> tau0_ho(fpts_ho * 3, 0.0), mus_ho(fpts_ho, 10.0), mud_ho(fpts_ho, 0.5), Dc_ho(fpts_ho, 0.4), C0_ho(fpts_ho, 0.0), D0_ho(fpts_ho, 0.0), T_ho;
+            for (int fid = 0; fid < m_ho4.num_fault_faces; ++fid) {
+                const auto& fp = m_ho4.fault_pairs[fid];
+                double tx = 1.0 - fp.nx*fp.nx, ty = -fp.nx*fp.ny, tz = -fp.nx*fp.nz;
+                double tn = std::sqrt(tx*tx + ty*ty + tz*tz);
+                tx /= tn; ty /= tn; tz /= tn;
+                for (int i = 0; i < b_ho.Nfp; ++i) {
+                    std::size_t pf = static_cast<std::size_t>(fid) * b_ho.Nfp + i;
+                    tau0_ho[pf*3 + 0] = -1.20 * fp.nx + 0.72 * tx;
+                    tau0_ho[pf*3 + 1] = -1.20 * fp.ny + 0.72 * ty;
+                    tau0_ho[pf*3 + 2] = -1.20 * fp.nz + 0.72 * tz;
+                }
+            }
+            SolverConfig sc;
+            sc.flux_mode = "wb"; sc.pred_mode = "fc_ader"; sc.fault_mode = "coupled_gl";
+            sc.ts_mode = "lts"; sc.max_lts_levels = 3; sc.cfl = 0.34; sc.eps = 0.0;
+            WBAder3DGPU sol(b_ho, m_ho4, sc);
+            peak_vram_mb = std::max(peak_vram_mb, double(sol.allocated_bytes) / (1024.0 * 1024.0));
+            sol.upload_state(q_ho);
+            sol.init_fault_parameters(tau0_ho, mus_ho, mud_ho, Dc_ho, C0_ho, D0_ho);
+            std::vector<double> R_ho, Dt, Vt, rtt, pvt;
+            sol.compute_full_residual(R_ho, false);
+            sol.download_fault_state(Dt, Vt, rtt, pvt, nullptr, &T_ho);
+            double res_ho = 0.0;
+            for (double v : R_ho) res_ho = std::max(res_ho, std::abs(v));
+            for (int fid = 0; fid < m_ho4.num_fault_faces; ++fid) {
+                const auto& fp = m_ho4.fault_pairs[fid];
+                for (int i = 0; i < b_ho.Nfp; ++i) {
+                    std::size_t pf = static_cast<std::size_t>(fid) * b_ho.Nfp + i;
+                    double Tx = T_ho[pf*3+0], Ty = T_ho[pf*3+1], Tz = T_ho[pf*3+2];
+                    double Tn = Tx*fp.nx + Ty*fp.ny + Tz*fp.nz;
+                    double tmag = std::sqrt((Tx-Tn*fp.nx)*(Tx-Tn*fp.nx) + (Ty-Tn*fp.ny)*(Ty-Tn*fp.ny) + (Tz-Tn*fp.nz)*(Tz-Tn*fp.nz));
+                    mus_ho[pf] = (tmag / std::max(0.1, -Tn)) * (1.0 + 1.0e-4);
+                    mud_ho[pf] = 0.70 * mus_ho[pf];
+                }
+            }
+            sol.init_fault_parameters(tau0_ho, mus_ho, mud_ho, Dc_ho, C0_ho, D0_ho);
+            double dt_mac = sol.dt0 * double(1 << (m_ho4.num_clusters - 1));
+            for (int s = 0; s < 25; ++s) sol.step_macro(s * dt_mac);
+            std::vector<double> q_fin;
+            sol.download_state(q_fin);
+            sol.download_fault_state(Dt, Vt, rtt, pvt);
+            double max_dq = 0.0, max_slip = 0.0;
+            for (std::size_t i = 0; i < qsz_ho; ++i) max_dq = std::max(max_dq, std::abs(q_fin[i] - q_ho[i]));
+            for (double d : Dt) max_slip = std::max(max_slip, d);
+            double rdrift = max_dq / sc_ho;
+            std::printf("    [High-Order N=%d 1:2:4 LTS (cl=%d, 25 macros, delta=1e-4)] ||L_WB||/||s||=%.3e | rel_drift=%.3e | max_slip=%.6e m\n",
+                        N_ho, m_ho4.num_clusters, res_ho / sc_ho, rdrift, max_slip);
+            if (max_slip > 0.0 || rdrift > 1.0e-12) {
+                throw std::runtime_error("High-order bimaterial LTS4 barrier failed at N=" + std::to_string(N_ho));
+            }
+            if (!first_ho) js << ",\n";
+            first_ho = false;
+            js << "      {\"N\": " << N_ho << ", \"num_clusters\": " << m_ho4.num_clusters
+               << ", \"macros\": 25, \"res_wb_scaled\": " << (res_ho / sc_ho)
+               << ", \"rel_sigma_drift\": " << rdrift
+               << ", \"max_spurious_slip_m\": " << max_slip << "}";
+        }
+        js << "\n    ]\n  },\n";
+    }
+
+    // ========================================================================
+    // PART 3: 3D Bimaterial 2:1 LTS Active Nonlinear Convergence (N = 3, 4, 5)
+    // ========================================================================
+    std::printf("  --- Part 3: 3D Bimaterial 2:1 LTS Active Nonlinear Convergence (N = 3, 4, 5; LSW & RSF-Aging) ---\n");
+    js << "  \"part3_bimaterial_lts2_active_convergence\": [\n";
+    bool first_p3 = true;
+    const std::vector<std::string> fmodes = {"frozen_fwd", "frozen_gl", "coupled_gl"};
+    const std::vector<int> n_macros_list = {4, 8, 16, 32};
+
+    for (bool use_rsf : {false, true}) {
+        for (int N : {3, 4, 5}) {
+            TetBasis3D basis(N);
+            TetMesh3D mesh = build_graded_fault_box_tet_mesh(
+                /*Kx=*/3, /*Ky_half=*/3, /*Kz=*/3,
+                /*Lx=*/4.0, /*Ly_half=*/6.0, /*Lz=*/4.0,
+                /*grade_y=*/3.2, /*warp_int=*/0.08,
+                basis, /*max_lts_levels=*/2, 1.0, 1.0, 1.0, BC_RIGID_DAMP,
+                make_bimat_fn(3, 3));
+            if (mesh.num_clusters < 2) {
+                throw std::runtime_error("Expected 2:1 LTS mesh in Part 3, got clusters=" +
+                                         std::to_string(mesh.num_clusters));
+            }
+
+            double fz_min = 0.0, fz_max = 0.0, iz_max = 0.0;
+            int nb_int = 0, nobl_int = 0;
+            inspect_mesh_contrasts(mesh, fz_min, fz_max, iz_max, nb_int, nobl_int);
+
+            const std::size_t qsz = static_cast<std::size_t>(mesh.num_elems) * 9 * basis.Np;
+            const std::size_t fpts = static_cast<std::size_t>(mesh.num_fault_faces) * basis.Nfp;
+
+            std::vector<double> q0(qsz, 0.0);
+            for (int e = 0; e < mesh.num_elems; ++e) {
+                for (int m = 0; m < basis.Np; ++m) {
+                    std::size_t gn = static_cast<std::size_t>(e) * basis.Np + m;
+                    double x = mesh.node_x[gn], y = mesh.node_y[gn], z = mesh.node_z[gn];
+                    double s1 = std::sin(0.85 * x + 0.45 * y - 0.65 * z);
+                    double c1 = std::cos(0.65 * x - 0.55 * y + 0.75 * z);
+                    q0[(static_cast<std::size_t>(e) * 9 + 0) * basis.Np + m] =  0.04 * s1;
+                    q0[(static_cast<std::size_t>(e) * 9 + 1) * basis.Np + m] =  0.03 * c1;
+                    q0[(static_cast<std::size_t>(e) * 9 + 2) * basis.Np + m] = -0.035 * s1 * c1;
+                    q0[(static_cast<std::size_t>(e) * 9 + 3) * basis.Np + m] =  0.05 * c1;
+                    q0[(static_cast<std::size_t>(e) * 9 + 4) * basis.Np + m] = -0.04 * s1;
+                    q0[(static_cast<std::size_t>(e) * 9 + 5) * basis.Np + m] =  0.03 * c1;
+                    q0[(static_cast<std::size_t>(e) * 9 + 6) * basis.Np + m] =  0.045 * s1;
+                    q0[(static_cast<std::size_t>(e) * 9 + 7) * basis.Np + m] = -0.04 * c1;
+                    q0[(static_cast<std::size_t>(e) * 9 + 8) * basis.Np + m] =  0.025 * s1;
+                }
+            }
+
+            std::vector<double> h_tau0(fpts * 3, 0.0), h_mus(fpts, 0.65), h_mud(fpts, 0.20);
+            std::vector<double> h_Dc(fpts, use_rsf ? 0.25 : 0.75), h_C0(fpts, 0.0), h_D0(fpts, 0.04);
+            std::vector<double> h_psi0(fpts, 0.72);
+            for (int fid = 0; fid < mesh.num_fault_faces; ++fid) {
+                const auto& fp = mesh.fault_pairs[fid];
+                double t1x = 1.0 - fp.nx * fp.nx, t1y = -fp.nx * fp.ny, t1z = -fp.nx * fp.nz;
+                double t1n = std::sqrt(t1x*t1x + t1y*t1y + t1z*t1z);
+                t1x /= t1n; t1y /= t1n; t1z /= t1n;
+                double t2x = fp.ny * t1z - fp.nz * t1y;
+                double t2y = fp.nz * t1x - fp.nx * t1z;
+                double t2z = fp.nx * t1y - fp.ny * t1x;
+
+                for (int i = 0; i < basis.Nfp; ++i) {
+                    std::size_t pf = static_cast<std::size_t>(fid) * basis.Nfp + i;
+                    int em = fp.e_minus, mm = mesh.fault_minus_node[pf];
+                    std::size_t gn = static_cast<std::size_t>(em) * basis.Np + mm;
+                    double x = mesh.node_x[gn], z = mesh.node_z[gn];
+                    double sn0 = -2.50;
+                    double ts1 = 2.35 + 0.14 * std::cos(0.9 * x);
+                    double ts2 = 0.70 + 0.12 * std::sin(0.8 * z);
+                    h_tau0[pf * 3 + 0] = sn0 * fp.nx + ts1 * t1x + ts2 * t2x;
+                    h_tau0[pf * 3 + 1] = sn0 * fp.ny + ts1 * t1y + ts2 * t2y;
+                    h_tau0[pf * 3 + 2] = sn0 * fp.nz + ts1 * t1z + ts2 * t2z;
+                    h_psi0[pf] = 0.72 + 0.03 * std::sin(0.7 * x - 0.5 * z);
+                }
+            }
+
+            double dt0_cfl = 0.26 * mesh.dt_min_unit_cfl;
+            double T_end = std::min(0.05, double(n_macros_list[0]) * dt0_cfl * double(1 << (mesh.num_clusters - 1)));
+
+            auto make_cfg = [&](const std::string& fm, int lv) {
+                SolverConfig cfg;
+                cfg.flux_mode = "wb"; cfg.pred_mode = "fc_ader"; cfg.fault_mode = fm;
+                cfg.ts_mode = (lv > 1) ? "lts" : "gts";
+                cfg.max_lts_levels = lv; cfg.cfl = 0.26; cfg.eps = 0.0;
+                cfg.use_rsf = use_rsf;
+                cfg.rsf_a = 0.015; cfg.rsf_b = 0.028; cfg.rsf_V0 = 1.0; cfg.rsf_f0 = 0.60;
+                return cfg;
+            };
+
+            int n_ref = n_macros_list.back() * 8; // 256 macrosteps
+            double dt0_ref = T_end / (double(n_ref) * double(1 << (mesh.num_clusters - 1)));
+            std::vector<double> q_ref, D_ref, V_ref, rt_ref, pv_ref, psi_ref;
+            double min_V_active = 1e99, max_D_active = 0.0;
+            {
+                WBAder3DGPU rsol(basis, mesh, make_cfg("coupled_gl", mesh.num_clusters));
+                peak_vram_mb = std::max(peak_vram_mb, double(rsol.allocated_bytes) / (1024.0 * 1024.0));
+                rsol.upload_state(q0);
+                rsol.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0, h_D0);
+                if (use_rsf) rsol.init_rsf_state(h_psi0);
+                for (int s = 0; s < n_ref; ++s) {
+                    rsol.step_macro(s * (T_end / double(n_ref)), dt0_ref);
+                    if (s == 0 || s == n_ref / 2 || s == n_ref - 1) {
+                        std::vector<double> Dt, Vt, rtt, pvt;
+                        rsol.download_fault_state(Dt, Vt, rtt, pvt);
+                        for (double v : Vt) min_V_active = std::min(min_V_active, v);
+                        for (double d : Dt) max_D_active = std::max(max_D_active, d);
+                    }
+                }
+                rsol.download_state(q_ref);
+                rsol.download_fault_state(D_ref, V_ref, rt_ref, pv_ref);
+                if (use_rsf) rsol.download_rsf_state(psi_ref);
+            }
+
+            double ref_norm2 = 0.0;
+            for (double x : q_ref) ref_norm2 += x * x;
+            for (double x : D_ref) ref_norm2 += x * x;
+            if (use_rsf) for (double x : psi_ref) ref_norm2 += x * x;
+            double ref_norm = std::sqrt(ref_norm2);
+
+            // Independent GTS SSP-RK3 cross-check at N = 3
+            double rk3_rel_diff = -1.0;
+            if (N == 3) {
+                TetMesh3D mesh_rk = collapse_lts_clusters(basis, mesh, 1);
+                WBAder3DGPU rksol(basis, mesh_rk, make_cfg("coupled_gl", 1));
+                rksol.upload_state(q0);
+                rksol.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0, h_D0);
+                if (use_rsf) rksol.init_rsf_state(h_psi0);
+                int n_rk = 2048;
+                double dt_rk = T_end / double(n_rk);
+                for (int s = 0; s < n_rk; ++s) rksol.step_ssp_rk3(s * dt_rk, dt_rk);
+                std::vector<double> qrk, Drk, Vrk, rtrk, pvrk, psirk;
+                rksol.download_state(qrk);
+                rksol.download_fault_state(Drk, Vrk, rtrk, pvrk);
+                if (use_rsf) rksol.download_rsf_state(psirk);
+                double e2 = 0.0;
+                for (std::size_t i = 0; i < q_ref.size(); ++i) { double d = qrk[i] - q_ref[i]; e2 += d * d; }
+                for (std::size_t i = 0; i < D_ref.size(); ++i) { double d = Drk[i] - D_ref[i]; e2 += d * d; }
+                if (use_rsf) for (std::size_t i = 0; i < psi_ref.size(); ++i) { double d = psirk[i] - psi_ref[i]; e2 += d * d; }
+                rk3_rel_diff = std::sqrt(e2) / ref_norm;
+            }
+
+            std::string law = use_rsf ? "rsf_aging" : "lsw";
+            std::printf("    [3D Bimaterial 2:1 LTS %-9s N=%d] E=%d, Z_fault=%.2f, Z_int=%.2f, T=%.4f, minV=%.3f, maxD=%.3f\n",
+                        law.c_str(), N, mesh.num_elems, fz_max, iz_max, T_end, min_V_active, max_D_active);
+            if (rk3_rel_diff >= 0.0) {
+                std::printf("      Independent GTS SSP-RK3 (2048 steps) vs 2:1 LTS coupled_gl ref rel_diff = %.3e\n", rk3_rel_diff);
+            }
+
+            if (!first_p3) js << ",\n";
+            first_p3 = false;
+            js << "    {\n"
+               << "      \"friction_law\": \"" << law << "\", \"N\": " << N << ", \"order_target\": " << (N + 1) << ",\n"
+               << "      \"num_elems\": " << mesh.num_elems << ", \"num_fault_faces\": " << mesh.num_fault_faces << ",\n"
+               << "      \"num_clusters\": " << mesh.num_clusters << ", \"fault_Z_ratio\": " << fz_max << ", \"interior_Z_ratio_max\": " << iz_max << ",\n"
+               << "      \"T_end\": " << T_end << ", \"min_V_active\": " << min_V_active << ", \"max_D_active\": " << max_D_active << ",\n"
+               << "      \"rk3_cross_check_rel_diff\": " << rk3_rel_diff << ",\n"
+               << "      \"fault_modes\": {\n";
+
+            for (std::size_t fi = 0; fi < fmodes.size(); ++fi) {
+                const std::string& fm = fmodes[fi];
+                std::vector<double> errs;
+                for (int nm : n_macros_list) {
+                    double dt0 = T_end / (double(nm) * double(1 << (mesh.num_clusters - 1)));
+                    WBAder3DGPU sol(basis, mesh, make_cfg(fm, mesh.num_clusters));
+                    sol.upload_state(q0);
+                    sol.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0, h_D0);
+                    if (use_rsf) sol.init_rsf_state(h_psi0);
+                    for (int s = 0; s < nm; ++s) sol.step_macro(s * (T_end / double(nm)), dt0);
+                    std::vector<double> qw, Dw, Vw, rtw, pvw, psiw;
+                    sol.download_state(qw);
+                    sol.download_fault_state(Dw, Vw, rtw, pvw);
+                    if (use_rsf) sol.download_rsf_state(psiw);
+                    double e2 = 0.0;
+                    for (std::size_t i = 0; i < q_ref.size(); ++i) { double d = qw[i] - q_ref[i]; e2 += d * d; }
+                    for (std::size_t i = 0; i < D_ref.size(); ++i) { double d = Dw[i] - D_ref[i]; e2 += d * d; }
+                    if (use_rsf) for (std::size_t i = 0; i < psi_ref.size(); ++i) { double d = psiw[i] - psi_ref[i]; e2 += d * d; }
+                    errs.push_back(std::sqrt(e2) / ref_norm);
+                }
+                std::vector<double> rates;
+                for (std::size_t i = 0; i + 1 < errs.size(); ++i) {
+                    rates.push_back(std::log2(errs[i] / std::max(errs[i + 1], 1e-30)));
+                }
+                std::printf("      %-10s: errs=[%.2e, %.2e, %.2e, %.2e] | orders=[%.2f, %.2f, %.2f] (finest=%.2f)\n",
+                            fm.c_str(), errs[0], errs[1], errs[2], errs[3], rates[0], rates[1], rates[2], rates.back());
+
+                js << "        \"" << fm << "\": {\"errs_joint\": ["
+                   << errs[0] << ", " << errs[1] << ", " << errs[2] << ", " << errs[3] << "], \"orders\": ["
+                   << rates[0] << ", " << rates[1] << ", " << rates[2] << "], \"finest_order\": "
+                   << rates.back() << "}" << (fi + 1 < fmodes.size() ? "," : "") << "\n";
+            }
+            js << "      }\n    }";
+        }
+    }
+
+    js << "\n  ],\n"
+       << "  \"peak_vram_mb\": " << peak_vram_mb << "\n"
+       << "}\n";
+
+    std::printf("  Peak Solver VRAM in Test 7: %.2f MB\n", peak_vram_mb);
+    if (!out_json.empty()) {
+        std::ofstream f(out_json);
+        f << js.str();
+        std::printf("Saved Test 7 (3D Bimaterial Suite) JSON to %s\n", out_json.c_str());
+    }
+    return 0;
+}
+
 } // namespace wb_ader3d
 
 int main(int argc, char** argv) {
     std::string test = "wave_conv";
     std::string flux = "wb";
     std::string pred = "fc_ader";
+    std::string fault = "frozen_fwd";
     std::string ts = "lts";
     std::string mesh_path;
     std::string mesh_dir = "meshes";
@@ -2833,6 +4111,7 @@ int main(int argc, char** argv) {
         if (auto v = val("--test="); !v.empty()) test = v;
         else if (auto v = val("--flux="); !v.empty()) flux = v;
         else if (auto v = val("--pred="); !v.empty()) pred = v;
+        else if (auto v = val("--fault="); !v.empty()) fault = v;
         else if (auto v = val("--ts="); !v.empty()) ts = v;
         else if (auto v = val("--mesh="); !v.empty()) mesh_path = v;
         else if (auto v = val("--mesh_dir="); !v.empty()) mesh_dir = v;
@@ -2847,6 +4126,11 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "Unknown argument: %s\n", arg.c_str());
             return 1;
         }
+    }
+
+    if (fault != "frozen_fwd" && fault != "frozen_gl" && fault != "coupled_gl") {
+        std::fprintf(stderr, "[ERROR] Unsupported --fault=%s (expected frozen_fwd|frozen_gl|coupled_gl)\n", fault.c_str());
+        return 1;
     }
 
     cudaDeviceProp prop{};
@@ -2869,12 +4153,14 @@ int main(int argc, char** argv) {
             return wb_ader3d::run_test_coupled_gl_3d(out_json);
         } else if (test == "rsf_rupture_3d") {
             return wb_ader3d::run_test_rsf_rupture_3d(out_json, out_bin);
+        } else if (test == "bimaterial_3d") {
+            return wb_ader3d::run_test_bimaterial_3d(out_json);
         } else if (test == "tpv5") {
             if (mesh_path.empty()) {
                 throw std::runtime_error("--mesh=<path.msh> is required for --test=tpv5");
             }
             return wb_ader3d::run_tpv5_single(
-                mesh_path, order, flux, pred, ts, lts_levels, cfl, eps, tend, out_json, out_bin);
+                mesh_path, order, flux, pred, fault, ts, lts_levels, cfl, eps, tend, out_json, out_bin);
         } else {
             throw std::runtime_error("Unsupported --test=" + test);
         }

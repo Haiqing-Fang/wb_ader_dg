@@ -54,15 +54,35 @@ __device__ __forceinline__ void make_fluctuation(
     g[8] = scale * mu * (nz * dVx + nx * dVz);
 }
 
-// Exact 3D Godunov / Well-Balanced Riemann flux on interior & boundary faces
+__device__ __forceinline__ void load_elem_material(
+    const double* __restrict__ d_elem_moduli, int e,
+    double& rho, double& inv_rho, double& lam, double& mu,
+    double& Zp, double& Zs, double& inv_Zp, double& inv_Zs)
+{
+    const double* m = &d_elem_moduli[static_cast<std::size_t>(e) * 3];
+    rho = m[0];
+    lam = m[1];
+    mu  = m[2];
+    inv_rho = 1.0 / rho;
+    double cp = sqrt((lam + 2.0 * mu) * inv_rho);
+    double cs = sqrt(mu * inv_rho);
+    Zp = rho * cp;
+    Zs = rho * cs;
+    inv_Zp = 1.0 / Zp;
+    inv_Zs = 1.0 / Zs;
+}
+
+// Exact 3D Dual Heterogeneous / Bimaterial Godunov & Well-Balanced Riemann Flux
 __device__ __forceinline__ void eval_linear_face_flux(
     int bc,
     const double uM[9],
     const double uP[9],
     double nx, double ny, double nz,
     double fscale,
-    double inv_rho, double lam, double mu,
-    double Zp, double Zs, double inv_Zp, double inv_Zs,
+    double inv_rho_m, double lam_m, double mu_m,
+    double Zp_m, double Zs_m, double inv_Zp_m, double inv_Zs_m,
+    double inv_rho_p, double lam_p, double mu_p,
+    double Zp_p, double Zs_p,
     double alpha_sigma,
     double g_own[9],
     bool compute_opp,
@@ -85,76 +105,80 @@ __device__ __forceinline__ void eval_linear_face_flux(
 
         double dvn = dvx * nx + dvy * ny + dvz * nz;
         double dTn = dTx * nx + dTy * ny + dTz * nz;
+        double dvtx = dvx - dvn * nx, dvty = dvy - dvn * ny, dvtz = dvz - dvn * nz;
+        double dTtx = dTx - dTn * nx, dTty = dTy - dTn * ny, dTtz = dTz - dTn * nz;
 
-        double z_dvx = Zs * dvx + (Zp - Zs) * dvn * nx;
-        double z_dvy = Zs * dvy + (Zp - Zs) * dvn * ny;
-        double z_dvz = Zs * dvz + (Zp - Zs) * dvn * nz;
+        double inv_Zsum_p = 1.0 / (Zp_m + Zp_p);
+        double inv_Zsum_s = 1.0 / (Zs_m + Zs_p);
+        double wp_m = Zp_m * inv_Zsum_p, wp_p = Zp_p * inv_Zsum_p, eta_p = Zp_m * wp_p;
+        double ws_m = Zs_m * inv_Zsum_s, ws_p = Zs_p * inv_Zsum_s, eta_s = Zs_m * ws_p;
 
-        double invZ_dTx = dTx * inv_Zs + (inv_Zp - inv_Zs) * dTn * nx;
-        double invZ_dTy = dTy * inv_Zs + (inv_Zp - inv_Zs) * dTn * ny;
-        double invZ_dTz = dTz * inv_Zs + (inv_Zp - inv_Zs) * dTn * nz;
+        double dTn_own = wp_m * dTn + eta_p * dvn;
+        double dT_own_x = dTn_own * nx + ws_m * dTtx + eta_s * dvtx;
+        double dT_own_y = dTn_own * ny + ws_m * dTty + eta_s * dvty;
+        double dT_own_z = dTn_own * nz + ws_m * dTtz + eta_s * dvtz;
 
-        double dT_own_x = 0.5 * (dTx + z_dvx);
-        double dT_own_y = 0.5 * (dTy + z_dvy);
-        double dT_own_z = 0.5 * (dTz + z_dvz);
-
-        double dV_own_x = 0.5 * (dvx + asig * invZ_dTx);
-        double dV_own_y = 0.5 * (dvy + asig * invZ_dTy);
-        double dV_own_z = 0.5 * (dvz + asig * invZ_dTz);
+        double dVn_own = wp_p * dvn + (asig * inv_Zsum_p) * dTn;
+        double asig_s = asig * inv_Zsum_s;
+        double dV_own_x = dVn_own * nx + ws_p * dvtx + asig_s * dTtx;
+        double dV_own_y = dVn_own * ny + ws_p * dvty + asig_s * dTty;
+        double dV_own_z = dVn_own * nz + ws_p * dvtz + asig_s * dTtz;
 
         make_fluctuation(dT_own_x, dT_own_y, dT_own_z,
                          dV_own_x, dV_own_y, dV_own_z,
-                         nx, ny, nz, inv_rho, lam, mu, fscale, g_own);
+                         nx, ny, nz, inv_rho_m, lam_m, mu_m, fscale, g_own);
 
         if (compute_opp) {
-            // Opposite side has outward normal (-nx, -ny, -nz); store unscaled (scale=0.5 for 2:1 avg)
-            double dT_opp_x = 0.5 * (dTx - z_dvx);
-            double dT_opp_y = 0.5 * (dTy - z_dvy);
-            double dT_opp_z = 0.5 * (dTz - z_dvz);
+            // Opposite side (neighbor ep, outward normal -n): store unscaled (scale=0.5 for 2:1 avg)
+            double dTn_opp = wp_p * dTn - eta_p * dvn;
+            double dT_opp_x = dTn_opp * nx + ws_p * dTtx - eta_s * dvtx;
+            double dT_opp_y = dTn_opp * ny + ws_p * dTty - eta_s * dvty;
+            double dT_opp_z = dTn_opp * nz + ws_p * dTtz - eta_s * dvtz;
 
-            double dV_opp_x = 0.5 * (-dvx + asig * invZ_dTx);
-            double dV_opp_y = 0.5 * (-dvy + asig * invZ_dTy);
-            double dV_opp_z = 0.5 * (-dvz + asig * invZ_dTz);
+            double dVn_opp = -wp_m * dvn + (asig * inv_Zsum_p) * dTn;
+            double dV_opp_x = dVn_opp * nx - ws_m * dvtx + asig_s * dTtx;
+            double dV_opp_y = dVn_opp * ny - ws_m * dvty + asig_s * dTty;
+            double dV_opp_z = dVn_opp * nz - ws_m * dvtz + asig_s * dTtz;
 
             make_fluctuation(dT_opp_x, dT_opp_y, dT_opp_z,
                              dV_opp_x, dV_opp_y, dV_opp_z,
-                             -nx, -ny, -nz, inv_rho, lam, mu, 0.5, g_opp_unscaled);
+                             -nx, -ny, -nz, inv_rho_p, lam_p, mu_p, 0.5, g_opp_unscaled);
         }
     } else if (bc == BC_FREE_SURF) {
-        // Traction-free surface: T* = 0 => dT = -TM, dV = -Z^{-1} TM
+        // Traction-free surface: T* = 0 => dT = -TM, dV = -Z_m^{-1} TM
         double TMn = TMx * nx + TMy * ny + TMz * nz;
-        double dVx = -(TMx * inv_Zs + (inv_Zp - inv_Zs) * TMn * nx);
-        double dVy = -(TMy * inv_Zs + (inv_Zp - inv_Zs) * TMn * ny);
-        double dVz = -(TMz * inv_Zs + (inv_Zp - inv_Zs) * TMn * nz);
+        double dVx = -(TMx * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * TMn * nx);
+        double dVy = -(TMy * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * TMn * ny);
+        double dVz = -(TMz * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * TMn * nz);
         make_fluctuation(-TMx, -TMy, -TMz, dVx, dVy, dVz,
-                         nx, ny, nz, inv_rho, lam, mu, fscale, g_own);
+                         nx, ny, nz, inv_rho_m, lam_m, mu_m, fscale, g_own);
     } else if (bc == BC_RIGID_DAMP) {
         // Velocity-only impedance boundary (vanishes identically at v = 0 for ANY stress):
-        // v* = 0, T* - Z v* = TM - Z vM => dT = -Z vM, dV = -vM
+        // v* = 0, T* - Z_m v* = TM - Z_m vM => dT = -Z_m vM, dV = -vM
         double vMn = uM[0] * nx + uM[1] * ny + uM[2] * nz;
-        double dTx = -(Zs * uM[0] + (Zp - Zs) * vMn * nx);
-        double dTy = -(Zs * uM[1] + (Zp - Zs) * vMn * ny);
-        double dTz = -(Zs * uM[2] + (Zp - Zs) * vMn * nz);
+        double dTx = -(Zs_m * uM[0] + (Zp_m - Zs_m) * vMn * nx);
+        double dTy = -(Zs_m * uM[1] + (Zp_m - Zs_m) * vMn * ny);
+        double dTz = -(Zs_m * uM[2] + (Zp_m - Zs_m) * vMn * nz);
         make_fluctuation(dTx, dTy, dTz, -uM[0], -uM[1], -uM[2],
-                         nx, ny, nz, inv_rho, lam, mu, fscale, g_own);
+                         nx, ny, nz, inv_rho_m, lam_m, mu_m, fscale, g_own);
     } else {
-        // BC_ABSORBING: exact first-order characteristic absorbing BC (T* + Z v* = 0)
+        // BC_ABSORBING: exact first-order characteristic absorbing BC (T* + Z_m v* = 0)
         double vMn = uM[0] * nx + uM[1] * ny + uM[2] * nz;
         double TMn = TMx * nx + TMy * ny + TMz * nz;
-        double z_vMx = Zs * uM[0] + (Zp - Zs) * vMn * nx;
-        double z_vMy = Zs * uM[1] + (Zp - Zs) * vMn * ny;
-        double z_vMz = Zs * uM[2] + (Zp - Zs) * vMn * nz;
-        double invZ_TMx = TMx * inv_Zs + (inv_Zp - inv_Zs) * TMn * nx;
-        double invZ_TMy = TMy * inv_Zs + (inv_Zp - inv_Zs) * TMn * ny;
-        double invZ_TMz = TMz * inv_Zs + (inv_Zp - inv_Zs) * TMn * nz;
+        double z_vMx = Zs_m * uM[0] + (Zp_m - Zs_m) * vMn * nx;
+        double z_vMy = Zs_m * uM[1] + (Zp_m - Zs_m) * vMn * ny;
+        double z_vMz = Zs_m * uM[2] + (Zp_m - Zs_m) * vMn * nz;
+        double invZ_TMx = TMx * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * TMn * nx;
+        double invZ_TMy = TMy * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * TMn * ny;
+        double invZ_TMz = TMz * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * TMn * nz;
         make_fluctuation(-0.5 * (TMx + z_vMx), -0.5 * (TMy + z_vMy), -0.5 * (TMz + z_vMz),
                          -0.5 * (uM[0] + invZ_TMx), -0.5 * (uM[1] + invZ_TMy), -0.5 * (uM[2] + invZ_TMz),
-                         nx, ny, nz, inv_rho, lam, mu, fscale, g_own);
+                         nx, ny, nz, inv_rho_m, lam_m, mu_m, fscale, g_own);
     }
 }
 
 // ============================================================================
-// Exact Godunov Nonlinear Linear-Slip-Weakening Fault Friction Solver
+// Exact 3D Bimaterial Godunov Nonlinear Linear-Slip-Weakening Friction Solver
 // Single shared state per fault point (pf in [0, F_fault * Nfp)).
 // ============================================================================
 __device__ __forceinline__ void solve_godunov_lsw_point(
@@ -164,8 +188,10 @@ __device__ __forceinline__ void solve_godunov_lsw_point(
     double tau0x, double tau0y, double tau0z,
     double mu_s, double mu_d, double Dc, double C0,
     double D_cur,
-    double inv_rho, double lam, double mu,
-    double Zp, double Zs, double inv_Zp, double inv_Zs,
+    double inv_rho_m, double lam_m, double mu_m,
+    double Zp_m, double Zs_m, double inv_Zp_m, double inv_Zs_m,
+    double inv_rho_p, double lam_p, double mu_p,
+    double Zp_p, double Zs_p, double inv_Zp_p, double inv_Zs_p,
     double g_minus[9], double g_plus[9],
     double& V_mag_out, double V_vec_out[3], double T_tot_out[3])
 {
@@ -179,8 +205,12 @@ __device__ __forceinline__ void solve_godunov_lsw_point(
     double TnP = TPx * nx + TPy * ny + TPz * nz;
     double tau0n = tau0x * nx + tau0y * ny + tau0z * nz;
 
-    // Normal contact (no opening, V_n = 0)
-    double Tn_star = 0.5 * (TnM + TnP) + 0.5 * Zp * (vnP - vnM);
+    double inv_Zsum_p = 1.0 / (Zp_m + Zp_p);
+    double wp_m = Zp_m * inv_Zsum_p;
+    double eta_p = Zp_m * (Zp_p * inv_Zsum_p);
+
+    // Normal contact (no opening, v_n^{*+} = v_n^{*-})
+    double Tn_star = TnM + wp_m * (TnP - TnM) + eta_p * (vnP - vnM);
     double Tn_tot = tau0n + Tn_star;
     double sigma_n = fmax(0.0, -Tn_tot);
 
@@ -191,9 +221,13 @@ __device__ __forceinline__ void solve_godunov_lsw_point(
     double TtauPx = TPx - TnP * nx,   TtauPy = TPy - TnP * ny,   TtauPz = TPz - TnP * nz;
     double tau0tx = tau0x - tau0n * nx, tau0ty = tau0y - tau0n * ny, tau0tz = tau0z - tau0n * nz;
 
-    double Tlock_pert_x = 0.5 * (TtauMx + TtauPx) + 0.5 * Zs * (vtauPx - vtauMx);
-    double Tlock_pert_y = 0.5 * (TtauMy + TtauPy) + 0.5 * Zs * (vtauPy - vtauMy);
-    double Tlock_pert_z = 0.5 * (TtauMz + TtauPz) + 0.5 * Zs * (vtauPz - vtauMz);
+    double inv_Zsum_s = 1.0 / (Zs_m + Zs_p);
+    double ws_m = Zs_m * inv_Zsum_s;
+    double eta_s = Zs_m * (Zs_p * inv_Zsum_s);
+
+    double Tlock_pert_x = TtauMx + ws_m * (TtauPx - TtauMx) + eta_s * (vtauPx - vtauMx);
+    double Tlock_pert_y = TtauMy + ws_m * (TtauPy - TtauMy) + eta_s * (vtauPy - vtauMy);
+    double Tlock_pert_z = TtauMz + ws_m * (TtauPz - TtauMz) + eta_s * (vtauPz - vtauMz);
 
     double Tlock_x = tau0tx + Tlock_pert_x;
     double Tlock_y = tau0ty + Tlock_pert_y;
@@ -204,7 +238,6 @@ __device__ __forceinline__ void solve_godunov_lsw_point(
     double mu_f = mu_s - (mu_s - mu_d) * frac;
     double tau_str = C0 + mu_f * sigma_n;
 
-    double eta_s = 0.5 * Zs;
     double Ttau_star_x, Ttau_star_y, Ttau_star_z;
     if (tau_lock > tau_str && tau_lock > 0.0) {
         double Vmag = (tau_lock - tau_str) / eta_s;
@@ -242,27 +275,26 @@ __device__ __forceinline__ void solve_godunov_lsw_point(
     double dTm_y = Tstar_y - TMy;
     double dTm_z = Tstar_z - TMz;
     double dTm_n = dTm_x * nx + dTm_y * ny + dTm_z * nz;
-    double dVm_x = dTm_x * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * nx;
-    double dVm_y = dTm_y * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * ny;
-    double dVm_z = dTm_z * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * nz;
+    double dVm_x = dTm_x * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * nx;
+    double dVm_y = dTm_y * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * ny;
+    double dVm_z = dTm_z * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * nz;
     make_fluctuation(dTm_x, dTm_y, dTm_z, dVm_x, dVm_y, dVm_z,
-                     nx, ny, nz, inv_rho, lam, mu, fscale_m, g_minus);
+                     nx, ny, nz, inv_rho_m, lam_m, mu_m, fscale_m, g_minus);
 
     // Plus side (outward normal -nf): outward target -Tstar - (-TP) = TP - Tstar
     double dTp_x = TPx - Tstar_x;
     double dTp_y = TPy - Tstar_y;
     double dTp_z = TPz - Tstar_z;
     double dTp_n = dTp_x * nx + dTp_y * ny + dTp_z * nz;
-    double dVp_x = dTp_x * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * nx;
-    double dVp_y = dTp_y * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * ny;
-    double dVp_z = dTp_z * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * nz;
+    double dVp_x = dTp_x * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * nx;
+    double dVp_y = dTp_y * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * ny;
+    double dVp_z = dTp_z * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * nz;
     make_fluctuation(dTp_x, dTp_y, dTp_z, dVp_x, dVp_y, dVp_z,
-                     -nx, -ny, -nz, inv_rho, lam, mu, fscale_p, g_plus);
+                     -nx, -ny, -nz, inv_rho_p, lam_p, mu_p, fscale_p, g_plus);
 }
 
 // ============================================================================
-// Exact 3D Regularized Rate-and-State Friction (Dieterich-Ruina Aging Law)
-// Globally convergent convex Newton solver in u = asinh(V * exp(psi/a) / (2 V0))
+// Exact 3D Bimaterial Regularized Rate-and-State Friction (Aging Law)
 // ============================================================================
 __device__ __forceinline__ void solve_godunov_rsf_point(
     const double uM[9], const double uP[9],
@@ -271,8 +303,10 @@ __device__ __forceinline__ void solve_godunov_rsf_point(
     double tau0x, double tau0y, double tau0z,
     double rsf_a, double rsf_b, double rsf_V0, double rsf_f0, double Dc,
     double psi_cur,
-    double inv_rho, double lam, double mu,
-    double Zp, double Zs, double inv_Zp, double inv_Zs,
+    double inv_rho_m, double lam_m, double mu_m,
+    double Zp_m, double Zs_m, double inv_Zp_m, double inv_Zs_m,
+    double inv_rho_p, double lam_p, double mu_p,
+    double Zp_p, double Zs_p, double inv_Zp_p, double inv_Zs_p,
     double g_minus[9], double g_plus[9],
     double& V_mag_out, double& G_psi_out, double V_vec_out[3], double T_tot_out[3])
 {
@@ -286,7 +320,10 @@ __device__ __forceinline__ void solve_godunov_rsf_point(
     double TnP = TPx * nx + TPy * ny + TPz * nz;
     double tau0n = tau0x * nx + tau0y * ny + tau0z * nz;
 
-    double Tn_star = 0.5 * (TnM + TnP) + 0.5 * Zp * (vnP - vnM);
+    double inv_Zsum_p = 1.0 / (Zp_m + Zp_p);
+    double wp_m = Zp_m * inv_Zsum_p;
+    double eta_p = Zp_m * (Zp_p * inv_Zsum_p);
+    double Tn_star = TnM + wp_m * (TnP - TnM) + eta_p * (vnP - vnM);
     double Tn_tot = tau0n + Tn_star;
     double sigma_n = fmax(0.0, -Tn_tot);
 
@@ -296,16 +333,19 @@ __device__ __forceinline__ void solve_godunov_rsf_point(
     double TtauPx = TPx - TnP * nx,   TtauPy = TPy - TnP * ny,   TtauPz = TPz - TnP * nz;
     double tau0tx = tau0x - tau0n * nx, tau0ty = tau0y - tau0n * ny, tau0tz = tau0z - tau0n * nz;
 
-    double Tlock_pert_x = 0.5 * (TtauMx + TtauPx) + 0.5 * Zs * (vtauPx - vtauMx);
-    double Tlock_pert_y = 0.5 * (TtauMy + TtauPy) + 0.5 * Zs * (vtauPy - vtauMy);
-    double Tlock_pert_z = 0.5 * (TtauMz + TtauPz) + 0.5 * Zs * (vtauPz - vtauMz);
+    double inv_Zsum_s = 1.0 / (Zs_m + Zs_p);
+    double ws_m = Zs_m * inv_Zsum_s;
+    double eta_s = Zs_m * (Zs_p * inv_Zsum_s);
+
+    double Tlock_pert_x = TtauMx + ws_m * (TtauPx - TtauMx) + eta_s * (vtauPx - vtauMx);
+    double Tlock_pert_y = TtauMy + ws_m * (TtauPy - TtauMy) + eta_s * (vtauPy - vtauMy);
+    double Tlock_pert_z = TtauMz + ws_m * (TtauPz - TtauMz) + eta_s * (vtauPz - vtauMz);
 
     double Tlock_x = tau0tx + Tlock_pert_x;
     double Tlock_y = tau0ty + Tlock_pert_y;
     double Tlock_z = tau0tz + Tlock_pert_z;
     double tau_lock = sqrt(Tlock_x * Tlock_x + Tlock_y * Tlock_y + Tlock_z * Tlock_z);
 
-    double eta_s = 0.5 * Zs;
     double sn_a = sigma_n * rsf_a;
     double fac = exp(psi_cur / rsf_a) / (2.0 * rsf_V0);
 
@@ -351,25 +391,26 @@ __device__ __forceinline__ void solve_godunov_rsf_point(
 
     double dTm_x = Tstar_x - TMx, dTm_y = Tstar_y - TMy, dTm_z = Tstar_z - TMz;
     double dTm_n = dTm_x * nx + dTm_y * ny + dTm_z * nz;
-    double dVm_x = dTm_x * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * nx;
-    double dVm_y = dTm_y * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * ny;
-    double dVm_z = dTm_z * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * nz;
+    double dVm_x = dTm_x * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * nx;
+    double dVm_y = dTm_y * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * ny;
+    double dVm_z = dTm_z * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * nz;
     make_fluctuation(dTm_x, dTm_y, dTm_z, dVm_x, dVm_y, dVm_z,
-                     nx, ny, nz, inv_rho, lam, mu, fscale_m, g_minus);
+                     nx, ny, nz, inv_rho_m, lam_m, mu_m, fscale_m, g_minus);
 
     double dTp_x = TPx - Tstar_x, dTp_y = TPy - Tstar_y, dTp_z = TPz - Tstar_z;
     double dTp_n = dTp_x * nx + dTp_y * ny + dTp_z * nz;
-    double dVp_x = dTp_x * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * nx;
-    double dVp_y = dTp_y * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * ny;
-    double dVp_z = dTp_z * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * nz;
+    double dVp_x = dTp_x * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * nx;
+    double dVp_y = dTp_y * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * ny;
+    double dVp_z = dTp_z * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * nz;
     make_fluctuation(dTp_x, dTp_y, dTp_z, dVp_x, dVp_y, dVp_z,
-                     -nx, -ny, -nz, inv_rho, lam, mu, fscale_p, g_plus);
+                     -nx, -ny, -nz, inv_rho_p, lam_p, mu_p, fscale_p, g_plus);
 }
 
 template <int N>
 __global__ void kernel_fault_instantaneous_rsf(
     int F_fault,
     const double* __restrict__ d_Q,
+    const double* __restrict__ d_elem_moduli,
     const int* __restrict__ d_fault_e_minus,
     const int* __restrict__ d_fault_e_plus,
     const double* __restrict__ d_fault_norm,
@@ -380,8 +421,6 @@ __global__ void kernel_fault_instantaneous_rsf(
     const double* __restrict__ d_fault_Dc,
     const double* __restrict__ d_fault_psi,
     double rsf_a, double rsf_b, double rsf_V0, double rsf_f0,
-    double inv_rho, double lam, double mu,
-    double Zp, double Zs, double inv_Zp, double inv_Zs,
     double* __restrict__ d_fault_flux_m,
     double* __restrict__ d_fault_flux_p,
     double* __restrict__ d_fault_V_out,
@@ -395,6 +434,11 @@ __global__ void kernel_fault_instantaneous_rsf(
     int fid = pf / Nfp;
     int em = d_fault_e_minus[fid], ep = d_fault_e_plus[fid];
     int mm = d_fault_m_node[pf], mp = d_fault_p_node[pf];
+
+    double rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m;
+    double rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p;
+    load_elem_material(d_elem_moduli, em, rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m);
+    load_elem_material(d_elem_moduli, ep, rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p);
 
     double nx = d_fault_norm[fid * 5 + 0], ny = d_fault_norm[fid * 5 + 1], nz = d_fault_norm[fid * 5 + 2];
     double fsm = d_fault_norm[fid * 5 + 3], fsp = d_fault_norm[fid * 5 + 4];
@@ -410,7 +454,8 @@ __global__ void kernel_fault_instantaneous_rsf(
         uM, uP, nx, ny, nz, fsm, fsp,
         d_fault_tau0[pf * 3 + 0], d_fault_tau0[pf * 3 + 1], d_fault_tau0[pf * 3 + 2],
         rsf_a, rsf_b, rsf_V0, rsf_f0, d_fault_Dc[pf], d_fault_psi[pf],
-        inv_rho, lam, mu, Zp, Zs, inv_Zp, inv_Zs,
+        inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m,
+        inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p,
         gm, gp, Vmag, Gpsi, Vvec, Ttot);
 
     std::size_t pf_plus = static_cast<std::size_t>(fid) * Nfp + d_fault_p_fnode[pf];
@@ -431,6 +476,7 @@ __global__ void kernel_fault_coupled_jet_rsf(
     StagePtrs stages,
     StagePtrs d_stages,
     StagePtrs psi_stages,
+    const double* __restrict__ d_elem_moduli,
     const int* __restrict__ d_fault_e_minus,
     const int* __restrict__ d_fault_e_plus,
     const double* __restrict__ d_fault_norm,
@@ -440,8 +486,6 @@ __global__ void kernel_fault_coupled_jet_rsf(
     const double* __restrict__ d_fault_tau0,
     const double* __restrict__ d_fault_Dc,
     double rsf_a, double rsf_b, double rsf_V0, double rsf_f0,
-    double inv_rho, double lam, double mu,
-    double Zp, double Zs, double inv_Zp, double inv_Zs,
     double* __restrict__ d_fault_flux_m,
     double* __restrict__ d_fault_flux_p,
     double* __restrict__ d_fault_Dstage_out,
@@ -457,13 +501,24 @@ __global__ void kernel_fault_coupled_jet_rsf(
     int em = d_fault_e_minus[fid], ep = d_fault_e_plus[fid];
     int mm = d_fault_m_node[pf], mp = d_fault_p_node[pf];
 
+    double rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m;
+    double rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p;
+    load_elem_material(d_elem_moduli, em, rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m);
+    load_elem_material(d_elem_moduli, ep, rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p);
+
+    double inv_Zsum_p = 1.0 / (Zp_m + Zp_p);
+    double wp_m = Zp_m * inv_Zsum_p;
+    double eta_p = Zp_m * (Zp_p * inv_Zsum_p);
+    double inv_Zsum_s = 1.0 / (Zs_m + Zs_p);
+    double ws_m = Zs_m * inv_Zsum_s;
+    double eta_s = Zs_m * (Zs_p * inv_Zsum_s);
+
     double nx = d_fault_norm[fid * 5 + 0], ny = d_fault_norm[fid * 5 + 1], nz = d_fault_norm[fid * 5 + 2];
     double fsm = d_fault_norm[fid * 5 + 3], fsp = d_fault_norm[fid * 5 + 4];
     double tau0x = d_fault_tau0[pf * 3 + 0], tau0y = d_fault_tau0[pf * 3 + 1], tau0z = d_fault_tau0[pf * 3 + 2];
     double tau0n = tau0x * nx + tau0y * ny + tau0z * nz;
     double tau0t[3] = {tau0x - tau0n * nx, tau0y - tau0n * ny, tau0z - tau0n * nz};
     double Dc = d_fault_Dc[pf];
-    double eta_s = 0.5 * Zs;
 
     double TM_sc[MAX_K_PRED][3], TP_sc[MAX_K_PRED][3];
     double Tn_star[MAX_K_PRED], sigma_n[MAX_K_PRED];
@@ -497,7 +552,7 @@ __global__ void kernel_fault_coupled_jet_rsf(
         double vnP = uP[0] * nx + uP[1] * ny + uP[2] * nz;
         double TnM = TMx * nx + TMy * ny + TMz * nz;
         double TnP = TPx * nx + TPy * ny + TPz * nz;
-        Tn_star[m] = 0.5 * (TnM + TnP) + 0.5 * Zp * (vnP - vnM);
+        Tn_star[m] = TnM + wp_m * (TnP - TnM) + eta_p * (vnP - vnM);
         double Tn_tot_m = (m == 0 ? tau0n : 0.0) + Tn_star[m];
         if (m == 0) Tn_tot0 = Tn_tot_m;
         sigma_n[m] = (Tn_tot0 < 0.0) ? (-Tn_tot_m) : 0.0;
@@ -508,7 +563,7 @@ __global__ void kernel_fault_coupled_jet_rsf(
         double TtauP[3] = {TPx - TnP * nx, TPy - TnP * ny, TPz - TnP * nz};
         #pragma unroll
         for (int c = 0; c < 3; ++c) {
-            Tlock_pert[m][c] = 0.5 * (TtauM[c] + TtauP[c]) + 0.5 * Zs * (vtauP[c] - vtauM[c]);
+            Tlock_pert[m][c] = TtauM[c] + ws_m * (TtauP[c] - TtauM[c]) + eta_s * (vtauP[c] - vtauM[c]);
             Tlock[m][c] = (m == 0 ? tau0t[c] : 0.0) + Tlock_pert[m][c];
         }
     }
@@ -612,22 +667,22 @@ __global__ void kernel_fault_coupled_jet_rsf(
     double dTm_y = fact_r * (Tstar_r_y - TM_sc[r][1]);
     double dTm_z = fact_r * (Tstar_r_z - TM_sc[r][2]);
     double dTm_n = dTm_x * nx + dTm_y * ny + dTm_z * nz;
-    double dVm_x = dTm_x * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * nx;
-    double dVm_y = dTm_y * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * ny;
-    double dVm_z = dTm_z * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * nz;
+    double dVm_x = dTm_x * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * nx;
+    double dVm_y = dTm_y * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * ny;
+    double dVm_z = dTm_z * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * nz;
     double gm[9], gp[9];
     make_fluctuation(dTm_x, dTm_y, dTm_z, dVm_x, dVm_y, dVm_z,
-                     nx, ny, nz, inv_rho, lam, mu, fsm, gm);
+                     nx, ny, nz, inv_rho_m, lam_m, mu_m, fsm, gm);
 
     double dTp_x = fact_r * (TP_sc[r][0] - Tstar_r_x);
     double dTp_y = fact_r * (TP_sc[r][1] - Tstar_r_y);
     double dTp_z = fact_r * (TP_sc[r][2] - Tstar_r_z);
     double dTp_n = dTp_x * nx + dTp_y * ny + dTp_z * nz;
-    double dVp_x = dTp_x * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * nx;
-    double dVp_y = dTp_y * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * ny;
-    double dVp_z = dTp_z * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * nz;
+    double dVp_x = dTp_x * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * nx;
+    double dVp_y = dTp_y * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * ny;
+    double dVp_z = dTp_z * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * nz;
     make_fluctuation(dTp_x, dTp_y, dTp_z, dVp_x, dVp_y, dVp_z,
-                     -nx, -ny, -nz, inv_rho, lam, mu, fsp, gp);
+                     -nx, -ny, -nz, inv_rho_p, lam_p, mu_p, fsp, gp);
 
     std::size_t pf_plus = static_cast<std::size_t>(fid) * Nfp + d_fault_p_fnode[pf];
     #pragma unroll
@@ -650,6 +705,7 @@ __global__ void kernel_fault_corrector_gauss_rsf(
     CoeffPack gl_tau,
     CoeffPack gl_w,
     MatPack gl_A,
+    const double* __restrict__ d_elem_moduli,
     const int* __restrict__ d_fault_e_minus,
     const int* __restrict__ d_fault_e_plus,
     const double* __restrict__ d_fault_norm,
@@ -659,8 +715,6 @@ __global__ void kernel_fault_corrector_gauss_rsf(
     const double* __restrict__ d_fault_tau0,
     const double* __restrict__ d_fault_Dc,
     double rsf_a, double rsf_b, double rsf_V0, double rsf_f0,
-    double inv_rho, double lam, double mu,
-    double Zp, double Zs, double inv_Zp, double inv_Zs,
     double* __restrict__ d_fault_D,
     double* __restrict__ d_fault_psi,
     double* __restrict__ d_fault_V,
@@ -675,6 +729,12 @@ __global__ void kernel_fault_corrector_gauss_rsf(
     int fid = pf / Nfp;
     int em = d_fault_e_minus[fid], ep = d_fault_e_plus[fid];
     int mm = d_fault_m_node[pf], mp = d_fault_p_node[pf];
+
+    double rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m;
+    double rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p;
+    load_elem_material(d_elem_moduli, em, rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m);
+    load_elem_material(d_elem_moduli, ep, rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p);
+
     double nx = d_fault_norm[fid * 5 + 0], ny = d_fault_norm[fid * 5 + 1], nz = d_fault_norm[fid * 5 + 2];
     double fsm = d_fault_norm[fid * 5 + 3], fsp = d_fault_norm[fid * 5 + 4];
     double tau0x = d_fault_tau0[pf * 3 + 0], tau0y = d_fault_tau0[pf * 3 + 1], tau0z = d_fault_tau0[pf * 3 + 2];
@@ -727,7 +787,8 @@ __global__ void kernel_fault_corrector_gauss_rsf(
             solve_godunov_rsf_point(
                 uM_g[j], uP_g[j], nx, ny, nz, fsm, fsp, tau0x, tau0y, tau0z,
                 rsf_a, rsf_b, rsf_V0, rsf_f0, Dc, psi_j,
-                inv_rho, lam, mu, Zp, Zs, inv_Zp, inv_Zs,
+                inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m,
+                inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p,
                 gm, gp, Vmag, Gpsi, Vvec, Ttot);
             #pragma unroll
             for (int v = 0; v < 9; ++v) { gm_acc[v] += wj * gm[v]; gp_acc[v] += wj * gp[v]; }
@@ -743,7 +804,8 @@ __global__ void kernel_fault_corrector_gauss_rsf(
                 solve_godunov_rsf_point(
                     uM_g[j], uP_g[j], nx, ny, nz, fsm, fsp, tau0x, tau0y, tau0z,
                     rsf_a, rsf_b, rsf_V0, rsf_f0, Dc, psi_g[j],
-                    inv_rho, lam, mu, Zp, Zs, inv_Zp, inv_Zs,
+                    inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m,
+                    inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p,
                     gm, gp, Vmag, Gpsi, Vvec, Ttot);
                 V_g[j] = Vmag;
                 G_g[j] = Gpsi;
@@ -764,7 +826,8 @@ __global__ void kernel_fault_corrector_gauss_rsf(
             solve_godunov_rsf_point(
                 uM_g[j], uP_g[j], nx, ny, nz, fsm, fsp, tau0x, tau0y, tau0z,
                 rsf_a, rsf_b, rsf_V0, rsf_f0, Dc, psi_g[j],
-                inv_rho, lam, mu, Zp, Zs, inv_Zp, inv_Zs,
+                inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m,
+                inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p,
                 gm, gp, Vmag, Gpsi, Vvec, Ttot);
             #pragma unroll
             for (int v = 0; v < 9; ++v) { gm_acc[v] += wj * gm[v]; gp_acc[v] += wj * gp[v]; }
@@ -790,6 +853,7 @@ template <int N>
 __global__ void kernel_fault_instantaneous(
     int F_fault,
     const double* __restrict__ d_Q,
+    const double* __restrict__ d_elem_moduli,
     const int* __restrict__ d_fault_e_minus,
     const int* __restrict__ d_fault_e_plus,
     const double* __restrict__ d_fault_norm,
@@ -802,8 +866,6 @@ __global__ void kernel_fault_instantaneous(
     const double* __restrict__ d_fault_Dc,
     const double* __restrict__ d_fault_C0,
     const double* __restrict__ d_fault_D,
-    double inv_rho, double lam, double mu,
-    double Zp, double Zs, double inv_Zp, double inv_Zs,
     double* __restrict__ d_fault_flux_m,
     double* __restrict__ d_fault_flux_p,
     double* __restrict__ d_fault_V_out,
@@ -819,6 +881,11 @@ __global__ void kernel_fault_instantaneous(
     int ep = d_fault_e_plus[fid];
     int mm = d_fault_m_node[pf];
     int mp = d_fault_p_node[pf];
+
+    double rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m;
+    double rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p;
+    load_elem_material(d_elem_moduli, em, rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m);
+    load_elem_material(d_elem_moduli, ep, rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p);
 
     double nx = d_fault_norm[fid * 5 + 0];
     double ny = d_fault_norm[fid * 5 + 1];
@@ -839,7 +906,8 @@ __global__ void kernel_fault_instantaneous(
         d_fault_tau0[pf * 3 + 0], d_fault_tau0[pf * 3 + 1], d_fault_tau0[pf * 3 + 2],
         d_fault_mus[pf], d_fault_mud[pf], d_fault_Dc[pf], d_fault_C0[pf],
         d_fault_D[pf],
-        inv_rho, lam, mu, Zp, Zs, inv_Zp, inv_Zs,
+        inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m,
+        inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p,
         gm, gp, Vmag, Vvec, Ttot);
 
     std::size_t pf_plus = static_cast<std::size_t>(fid) * Nfp + d_fault_p_fnode[pf];
@@ -856,15 +924,13 @@ __global__ void kernel_fault_instantaneous(
     }
 }
 
-// Theorem 3: Exact 3D Cauchy-Product Taylor-Jet Fault Derivative Kernel for Stage k >= 2
-// Differentiates the full 3D frictional Godunov Riemann solver (including variable normal
-// stress sigma_n(t), 3D slip-vector rotation e(t), and active slip weakening 0 <= D < Dc)
-// to arbitrary order r = stage_k - 1 <= MAX_K_PRED - 1, vanishing identically at static rest.
+// Theorem 3: Exact 3D Bimaterial Cauchy-Product Taylor-Jet Fault Derivative Kernel for Stage k >= 2
 template <int N>
 __global__ void kernel_fault_coupled_jet(
     int F_fault, int stage_k,
     StagePtrs stages,
     StagePtrs d_stages,
+    const double* __restrict__ d_elem_moduli,
     const int* __restrict__ d_fault_e_minus,
     const int* __restrict__ d_fault_e_plus,
     const double* __restrict__ d_fault_norm,
@@ -876,8 +942,6 @@ __global__ void kernel_fault_coupled_jet(
     const double* __restrict__ d_fault_mud,
     const double* __restrict__ d_fault_Dc,
     const double* __restrict__ d_fault_C0,
-    double inv_rho, double lam, double mu,
-    double Zp, double Zs, double inv_Zp, double inv_Zs,
     double* __restrict__ d_fault_flux_m,
     double* __restrict__ d_fault_flux_p,
     double* __restrict__ d_fault_Dstage_out)
@@ -893,6 +957,18 @@ __global__ void kernel_fault_coupled_jet(
     int ep = d_fault_e_plus[fid];
     int mm = d_fault_m_node[pf];
     int mp = d_fault_p_node[pf];
+
+    double rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m;
+    double rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p;
+    load_elem_material(d_elem_moduli, em, rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m);
+    load_elem_material(d_elem_moduli, ep, rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p);
+
+    double inv_Zsum_p = 1.0 / (Zp_m + Zp_p);
+    double wp_m = Zp_m * inv_Zsum_p;
+    double eta_p = Zp_m * (Zp_p * inv_Zsum_p);
+    double inv_Zsum_s = 1.0 / (Zs_m + Zs_p);
+    double ws_m = Zs_m * inv_Zsum_s;
+    double eta_s = Zs_m * (Zs_p * inv_Zsum_s);
 
     double nx = d_fault_norm[fid * 5 + 0];
     double ny = d_fault_norm[fid * 5 + 1];
@@ -910,7 +986,6 @@ __global__ void kernel_fault_coupled_jet(
     double mud = d_fault_mud[pf];
     double Dc  = d_fault_Dc[pf];
     double C0  = d_fault_C0[pf];
-    double eta_s = 0.5 * Zs;
 
     double TM_sc[MAX_K_PRED][3];
     double TP_sc[MAX_K_PRED][3];
@@ -949,7 +1024,7 @@ __global__ void kernel_fault_coupled_jet(
         double TnM = TMx * nx + TMy * ny + TMz * nz;
         double TnP = TPx * nx + TPy * ny + TPz * nz;
 
-        Tn_star[m] = 0.5 * (TnM + TnP) + 0.5 * Zp * (vnP - vnM);
+        Tn_star[m] = TnM + wp_m * (TnP - TnM) + eta_p * (vnP - vnM);
         double Tn_tot_m = (m == 0 ? tau0n : 0.0) + Tn_star[m];
         if (m == 0) Tn_tot0 = Tn_tot_m;
         sigma_n[m] = (Tn_tot0 < 0.0) ? (-Tn_tot_m) : 0.0;
@@ -961,7 +1036,7 @@ __global__ void kernel_fault_coupled_jet(
 
         #pragma unroll
         for (int c = 0; c < 3; ++c) {
-            Tlock_pert[m][c] = 0.5 * (TtauM[c] + TtauP[c]) + 0.5 * Zs * (vtauP[c] - vtauM[c]);
+            Tlock_pert[m][c] = TtauM[c] + ws_m * (TtauP[c] - TtauM[c]) + eta_s * (vtauP[c] - vtauM[c]);
             Tlock[m][c] = (m == 0 ? tau0t[c] : 0.0) + Tlock_pert[m][c];
         }
     }
@@ -1050,22 +1125,22 @@ __global__ void kernel_fault_coupled_jet(
     double dTm_y = fact_r * (Tstar_r_y - TM_sc[r][1]);
     double dTm_z = fact_r * (Tstar_r_z - TM_sc[r][2]);
     double dTm_n = dTm_x * nx + dTm_y * ny + dTm_z * nz;
-    double dVm_x = dTm_x * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * nx;
-    double dVm_y = dTm_y * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * ny;
-    double dVm_z = dTm_z * inv_Zs + (inv_Zp - inv_Zs) * dTm_n * nz;
+    double dVm_x = dTm_x * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * nx;
+    double dVm_y = dTm_y * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * ny;
+    double dVm_z = dTm_z * inv_Zs_m + (inv_Zp_m - inv_Zs_m) * dTm_n * nz;
     double gm[9], gp[9];
     make_fluctuation(dTm_x, dTm_y, dTm_z, dVm_x, dVm_y, dVm_z,
-                     nx, ny, nz, inv_rho, lam, mu, fsm, gm);
+                     nx, ny, nz, inv_rho_m, lam_m, mu_m, fsm, gm);
 
     double dTp_x = fact_r * (TP_sc[r][0] - Tstar_r_x);
     double dTp_y = fact_r * (TP_sc[r][1] - Tstar_r_y);
     double dTp_z = fact_r * (TP_sc[r][2] - Tstar_r_z);
     double dTp_n = dTp_x * nx + dTp_y * ny + dTp_z * nz;
-    double dVp_x = dTp_x * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * nx;
-    double dVp_y = dTp_y * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * ny;
-    double dVp_z = dTp_z * inv_Zs + (inv_Zp - inv_Zs) * dTp_n * nz;
+    double dVp_x = dTp_x * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * nx;
+    double dVp_y = dTp_y * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * ny;
+    double dVp_z = dTp_z * inv_Zs_p + (inv_Zp_p - inv_Zs_p) * dTp_n * nz;
     make_fluctuation(dTp_x, dTp_y, dTp_z, dVp_x, dVp_y, dVp_z,
-                     -nx, -ny, -nz, inv_rho, lam, mu, fsp, gp);
+                     -nx, -ny, -nz, inv_rho_p, lam_p, mu_p, fsp, gp);
 
     std::size_t pf_plus = static_cast<std::size_t>(fid) * Nfp + d_fault_p_fnode[pf];
     #pragma unroll
@@ -1090,6 +1165,7 @@ __global__ void kernel_fault_corrector_gauss(
     CoeffPack gl_tau,
     CoeffPack gl_w,
     MatPack gl_A,
+    const double* __restrict__ d_elem_moduli,
     const int* __restrict__ d_fault_e_minus,
     const int* __restrict__ d_fault_e_plus,
     const double* __restrict__ d_fault_norm,
@@ -1101,8 +1177,6 @@ __global__ void kernel_fault_corrector_gauss(
     const double* __restrict__ d_fault_mud,
     const double* __restrict__ d_fault_Dc,
     const double* __restrict__ d_fault_C0,
-    double inv_rho, double lam, double mu,
-    double Zp, double Zs, double inv_Zp, double inv_Zs,
     double* __restrict__ d_fault_D,
     double* __restrict__ d_fault_Svec,
     double* __restrict__ d_fault_V,
@@ -1123,6 +1197,11 @@ __global__ void kernel_fault_corrector_gauss(
     int ep = d_fault_e_plus[fid];
     int mm = d_fault_m_node[pf];
     int mp = d_fault_p_node[pf];
+
+    double rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m;
+    double rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p;
+    load_elem_material(d_elem_moduli, em, rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m);
+    load_elem_material(d_elem_moduli, ep, rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p);
 
     double nx = d_fault_norm[fid * 5 + 0];
     double ny = d_fault_norm[fid * 5 + 1];
@@ -1181,7 +1260,8 @@ __global__ void kernel_fault_corrector_gauss(
             solve_godunov_lsw_point(
                 uM, uP, nx, ny, nz, fsm, fsp,
                 tau0x, tau0y, tau0z, mus, mud, Dc, C0, D_j,
-                inv_rho, lam, mu, Zp, Zs, inv_Zp, inv_Zs,
+                inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m,
+                inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p,
                 gm, gp, Vmag, Vvec, Ttot);
 
             #pragma unroll
@@ -1248,7 +1328,8 @@ __global__ void kernel_fault_corrector_gauss(
                 solve_godunov_lsw_point(
                     uM_g[j], uP_g[j], nx, ny, nz, fsm, fsp,
                     tau0x, tau0y, tau0z, mus, mud, Dc, C0, D_g[j],
-                    inv_rho, lam, mu, Zp, Zs, inv_Zp, inv_Zs,
+                    inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m,
+                    inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p,
                     gm_tmp, gp_tmp, Vmag, Vvec, Ttot);
                 V_g[j] = Vmag;
                 if (Vmag != 0.0) any_V = true;
@@ -1273,7 +1354,8 @@ __global__ void kernel_fault_corrector_gauss(
             solve_godunov_lsw_point(
                 uM_g[j], uP_g[j], nx, ny, nz, fsm, fsp,
                 tau0x, tau0y, tau0z, mus, mud, Dc, C0, D_g[j],
-                inv_rho, lam, mu, Zp, Zs, inv_Zp, inv_Zs,
+                inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m,
+                inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p,
                 gm, gp, Vmag, Vvec, Ttot);
 
             #pragma unroll
@@ -1355,8 +1437,7 @@ __global__ void kernel_volume_and_lift(
     int K_pred,
     double dt_step,
     double alpha_sigma,
-    double rho, double inv_rho, double lam, double mu,
-    double Zp, double Zs, double inv_Zp, double inv_Zs,
+    const double* __restrict__ d_elem_moduli,
     double eps_damp, bool eps_v3_global, double r_in_min, double visc_drag,
     const double* __restrict__ d_Dr,
     const double* __restrict__ d_Ds,
@@ -1404,6 +1485,10 @@ __global__ void kernel_volume_and_lift(
     double r_acc[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
     if (valid_e) {
+        double rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m;
+        load_elem_material(d_elem_moduli, e,
+                           rho_m, inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m);
+
         // 1. Element-local 3D strong-form volume derivatives
         double dr_u[9] = {0.0}, ds_u[9] = {0.0}, dt_u[9] = {0.0};
         #pragma unroll
@@ -1450,25 +1535,23 @@ __global__ void kernel_volume_and_lift(
         double dx_sxz = rx * dr_u[8] + sx * ds_u[8] + tx * dt_u[8];
         double dz_sxz = rz * dr_u[8] + sz * ds_u[8] + tz * dt_u[8];
 
-        double chi = lam + 2.0 * mu;
         double div_v = dx_vx + dy_vy + dz_vz;
 
-        r_acc[0] = inv_rho * (dx_sxx + dy_sxy + dz_sxz);
-        r_acc[1] = inv_rho * (dx_sxy + dy_syy + dz_syz);
-        r_acc[2] = inv_rho * (dx_sxz + dy_syz + dz_szz);
+        r_acc[0] = inv_rho_m * (dx_sxx + dy_sxy + dz_sxz);
+        r_acc[1] = inv_rho_m * (dx_sxy + dy_syy + dz_syz);
+        r_acc[2] = inv_rho_m * (dx_sxz + dy_syz + dz_szz);
 
-        r_acc[3] = lam * div_v + 2.0 * mu * dx_vx;
-        r_acc[4] = lam * div_v + 2.0 * mu * dy_vy;
-        r_acc[5] = lam * div_v + 2.0 * mu * dz_vz;
-        r_acc[6] = mu * (dy_vx + dx_vy);
-        r_acc[7] = mu * (dz_vy + dy_vz);
-        r_acc[8] = mu * (dz_vx + dx_vz);
-        (void)chi;
+        r_acc[3] = lam_m * div_v + 2.0 * mu_m * dx_vx;
+        r_acc[4] = lam_m * div_v + 2.0 * mu_m * dy_vy;
+        r_acc[5] = lam_m * div_v + 2.0 * mu_m * dz_vz;
+        r_acc[6] = mu_m * (dy_vx + dx_vy);
+        r_acc[7] = mu_m * (dz_vy + dy_vz);
+        r_acc[8] = mu_m * (dz_vx + dx_vz);
 
         // Optional modal velocity damping ONLY if eps_damp > 0.0 (strictly 0 for FC-WB-ADER!)
         if (eps_damp > 0.0) {
             double h_scale = eps_v3_global ? (2.0 * r_in_min) : (2.0 * d_elem_rin[e]);
-            double cp = Zp * inv_rho;
+            double cp = Zp_m * inv_rho_m;
             double gamma_modal = eps_damp * cp / h_scale;
             double dv0 = 0.0, dv1 = 0.0, dv2 = 0.0;
             #pragma unroll
@@ -1523,8 +1606,13 @@ __global__ void kernel_volume_and_lift(
                     #pragma unroll
                     for (int v = 0; v < 9; ++v) uM[v] = s_Q[b][v][m_own];
 
+                    double rho_p = rho_m, inv_rho_p = inv_rho_m, lam_p = lam_m, mu_p = mu_m;
+                    double Zp_p = Zp_m, Zs_p = Zs_m, inv_Zp_p = inv_Zp_m, inv_Zs_p = inv_Zs_m;
+
                     int ep = d_neigh_elem[ef];
                     if (ep >= 0) {
+                        load_elem_material(d_elem_moduli, ep,
+                                           rho_p, inv_rho_p, lam_p, mu_p, Zp_p, Zs_p, inv_Zp_p, inv_Zs_p);
                         int mP = d_face_mapP[static_cast<std::size_t>(ef) * Nfp + i];
                         if (use_coarse_taylor && ep >= elem_end) {
                             // Neighbor belongs to coarser LTS cluster currently mid-step!
@@ -1549,7 +1637,8 @@ __global__ void kernel_volume_and_lift(
                     double g_own[9], g_opp[9];
                     eval_linear_face_flux(
                         bc, uM, uP, nx, ny, nz, fscale,
-                        inv_rho, lam, mu, Zp, Zs, inv_Zp, inv_Zs,
+                        inv_rho_m, lam_m, mu_m, Zp_m, Zs_m, inv_Zp_m, inv_Zs_m,
+                        inv_rho_p, lam_p, mu_p, Zp_p, Zs_p,
                         alpha_sigma, g_own, (push_slot >= 0), g_opp);
 
                     #pragma unroll
@@ -1626,7 +1715,8 @@ __global__ void kernel_rk3_stage3(std::size_t n, double dt,
 // Fast block-level diagnostics kernel (max |v|, max |sigma|, elastic energy)
 template <int N>
 __global__ void kernel_element_stats(
-    int E, double rho, double lam, double mu,
+    int E,
+    const double* __restrict__ d_elem_moduli,
     const double* __restrict__ d_Q,
     const double* __restrict__ d_Mass,
     const double* __restrict__ d_elem_metric,
@@ -1642,6 +1732,9 @@ __global__ void kernel_element_stats(
 
     double loc_mv = 0.0, loc_ms = 0.0, loc_e = 0.0;
     if (e < E) {
+        double rho = __ldg(&d_elem_moduli[static_cast<std::size_t>(e) * 3 + 0]);
+        double lam = __ldg(&d_elem_moduli[static_cast<std::size_t>(e) * 3 + 1]);
+        double mu  = __ldg(&d_elem_moduli[static_cast<std::size_t>(e) * 3 + 2]);
         double J = d_elem_metric[static_cast<std::size_t>(e) * 10 + 9];
         double chi = lam + 2.0 * mu;
         // Inverse Hooke compliance coefficients:
@@ -1729,18 +1822,13 @@ void launch_volume_and_lift_impl(
     dim3 grid((count + Be - 1) / Be, 1, 1);
 
     double alpha_sigma = (s.cfg.flux_mode == "upwind") ? 1.0 : 0.0;
-    double rho = s.mesh.rho0;
-    double inv_rho = 1.0 / rho;
-    double Zp = rho * s.mesh.cp0;
-    double Zs = rho * s.mesh.cs0;
 
     kernel_volume_and_lift<N, Be><<<grid, block>>>(
         elem_begin, elem_end,
         local_only, is_corrector, use_precomp_fault,
         use_coarse_taylor, coarse_min_k, s.K_pred,
         dt_step, alpha_sigma,
-        rho, inv_rho, s.mesh.lam0, s.mesh.mu0,
-        Zp, Zs, 1.0 / Zp, 1.0 / Zs,
+        s.d_elem_moduli,
         s.cfg.eps, s.cfg.eps_v3_global, s.mesh.r_in_min, s.cfg.settle_visc_drag,
         s.d_Dr, s.d_Ds, s.d_Dt, s.d_LIFT, s.d_Wdamp, s.d_Fmask,
         s.d_elem_metric, s.d_elem_rin,
@@ -1788,31 +1876,26 @@ void dispatch_fault_instantaneous(const WBAder3DGPU& s, const double* d_state,
     int threads = 128;
     int blocks = (total_pts + threads - 1) / threads;
 
-    double rho = s.mesh.rho0;
-    double inv_rho = 1.0 / rho;
-    double Zp = rho * s.mesh.cp0;
-    double Zs = rho * s.mesh.cs0;
-
     if (s.N == 3) {
         kernel_fault_instantaneous<3><<<blocks, threads>>>(
-            s.F_fault, d_state, s.d_fault_e_minus, s.d_fault_e_plus,
+            s.F_fault, d_state, s.d_elem_moduli, s.d_fault_e_minus, s.d_fault_e_plus,
             s.d_fault_norm, s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_mus, s.d_fault_mud, s.d_fault_Dc, s.d_fault_C0,
-            d_D_cur, inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
+            d_D_cur,
             s.d_fault_flux_m, s.d_fault_flux_p, d_V_out, d_Ttot_out);
     } else if (s.N == 4) {
         kernel_fault_instantaneous<4><<<blocks, threads>>>(
-            s.F_fault, d_state, s.d_fault_e_minus, s.d_fault_e_plus,
+            s.F_fault, d_state, s.d_elem_moduli, s.d_fault_e_minus, s.d_fault_e_plus,
             s.d_fault_norm, s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_mus, s.d_fault_mud, s.d_fault_Dc, s.d_fault_C0,
-            d_D_cur, inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
+            d_D_cur,
             s.d_fault_flux_m, s.d_fault_flux_p, d_V_out, d_Ttot_out);
     } else if (s.N == 5) {
         kernel_fault_instantaneous<5><<<blocks, threads>>>(
-            s.F_fault, d_state, s.d_fault_e_minus, s.d_fault_e_plus,
+            s.F_fault, d_state, s.d_elem_moduli, s.d_fault_e_minus, s.d_fault_e_plus,
             s.d_fault_norm, s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_mus, s.d_fault_mud, s.d_fault_Dc, s.d_fault_C0,
-            d_D_cur, inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
+            d_D_cur,
             s.d_fault_flux_m, s.d_fault_flux_p, d_V_out, d_Ttot_out);
     }
 }
@@ -1825,34 +1908,26 @@ void dispatch_fault_coupled_jet(WBAder3DGPU& s, int stage_k,
     int threads = 128;
     int blocks = (total_pts + threads - 1) / threads;
 
-    double rho = s.mesh.rho0;
-    double inv_rho = 1.0 / rho;
-    double Zp = rho * s.mesh.cp0;
-    double Zs = rho * s.mesh.cs0;
-
     if (s.N == 3) {
         kernel_fault_coupled_jet<3><<<blocks, threads>>>(
-            s.F_fault, stage_k, stages, d_stages,
+            s.F_fault, stage_k, stages, d_stages, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_mus, s.d_fault_mud, s.d_fault_Dc, s.d_fault_C0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_flux_m, s.d_fault_flux_p, s.d_fault_Dstage[stage_k]);
     } else if (s.N == 4) {
         kernel_fault_coupled_jet<4><<<blocks, threads>>>(
-            s.F_fault, stage_k, stages, d_stages,
+            s.F_fault, stage_k, stages, d_stages, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_mus, s.d_fault_mud, s.d_fault_Dc, s.d_fault_C0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_flux_m, s.d_fault_flux_p, s.d_fault_Dstage[stage_k]);
     } else if (s.N == 5) {
         kernel_fault_coupled_jet<5><<<blocks, threads>>>(
-            s.F_fault, stage_k, stages, d_stages,
+            s.F_fault, stage_k, stages, d_stages, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_mus, s.d_fault_mud, s.d_fault_Dc, s.d_fault_C0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_flux_m, s.d_fault_flux_p, s.d_fault_Dstage[stage_k]);
     }
 }
@@ -1876,39 +1951,31 @@ void dispatch_fault_corrector_gauss(WBAder3DGPU& s, double t_step_start, double 
     if (s.cfg.fault_mode == "frozen_gl") fm_code = 1;
     else if (s.cfg.fault_mode == "coupled_gl") fm_code = 2;
 
-    double rho = s.mesh.rho0;
-    double inv_rho = 1.0 / rho;
-    double Zp = rho * s.mesh.cp0;
-    double Zs = rho * s.mesh.cs0;
-
     if (s.N == 3) {
         kernel_fault_corrector_gauss<3><<<blocks, threads>>>(
             s.F_fault, s.K_pred, s.Q_t, fm_code, t_step_start, dt_step,
-            stages, d_stages, cp_pack, tau_pack, w_pack, s.gl_A,
+            stages, d_stages, cp_pack, tau_pack, w_pack, s.gl_A, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_mus, s.d_fault_mud, s.d_fault_Dc, s.d_fault_C0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_D, s.d_fault_Svec, s.d_fault_V, s.d_fault_Vvec, s.d_fault_Ttot,
             s.d_fault_ruptime, s.d_fault_peakV, s.d_fault_flux_m, s.d_fault_flux_p);
     } else if (s.N == 4) {
         kernel_fault_corrector_gauss<4><<<blocks, threads>>>(
             s.F_fault, s.K_pred, s.Q_t, fm_code, t_step_start, dt_step,
-            stages, d_stages, cp_pack, tau_pack, w_pack, s.gl_A,
+            stages, d_stages, cp_pack, tau_pack, w_pack, s.gl_A, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_mus, s.d_fault_mud, s.d_fault_Dc, s.d_fault_C0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_D, s.d_fault_Svec, s.d_fault_V, s.d_fault_Vvec, s.d_fault_Ttot,
             s.d_fault_ruptime, s.d_fault_peakV, s.d_fault_flux_m, s.d_fault_flux_p);
     } else if (s.N == 5) {
         kernel_fault_corrector_gauss<5><<<blocks, threads>>>(
             s.F_fault, s.K_pred, s.Q_t, fm_code, t_step_start, dt_step,
-            stages, d_stages, cp_pack, tau_pack, w_pack, s.gl_A,
+            stages, d_stages, cp_pack, tau_pack, w_pack, s.gl_A, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_mus, s.d_fault_mud, s.d_fault_Dc, s.d_fault_C0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_D, s.d_fault_Svec, s.d_fault_V, s.d_fault_Vvec, s.d_fault_Ttot,
             s.d_fault_ruptime, s.d_fault_peakV, s.d_fault_flux_m, s.d_fault_flux_p);
     }
@@ -1924,34 +1991,26 @@ void dispatch_fault_instantaneous_rsf(const WBAder3DGPU& s, const double* d_stat
     int threads = 128;
     int blocks = (total_pts + threads - 1) / threads;
 
-    double rho = s.mesh.rho0;
-    double inv_rho = 1.0 / rho;
-    double Zp = rho * s.mesh.cp0;
-    double Zs = rho * s.mesh.cs0;
-
     if (s.N == 3) {
         kernel_fault_instantaneous_rsf<3><<<blocks, threads>>>(
-            s.F_fault, d_state, s.d_fault_e_minus, s.d_fault_e_plus,
+            s.F_fault, d_state, s.d_elem_moduli, s.d_fault_e_minus, s.d_fault_e_plus,
             s.d_fault_norm, s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_Dc, d_psi_cur,
             s.cfg.rsf_a, s.cfg.rsf_b, s.cfg.rsf_V0, s.cfg.rsf_f0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_flux_m, s.d_fault_flux_p, d_V_out, d_Gpsi_out);
     } else if (s.N == 4) {
         kernel_fault_instantaneous_rsf<4><<<blocks, threads>>>(
-            s.F_fault, d_state, s.d_fault_e_minus, s.d_fault_e_plus,
+            s.F_fault, d_state, s.d_elem_moduli, s.d_fault_e_minus, s.d_fault_e_plus,
             s.d_fault_norm, s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_Dc, d_psi_cur,
             s.cfg.rsf_a, s.cfg.rsf_b, s.cfg.rsf_V0, s.cfg.rsf_f0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_flux_m, s.d_fault_flux_p, d_V_out, d_Gpsi_out);
     } else if (s.N == 5) {
         kernel_fault_instantaneous_rsf<5><<<blocks, threads>>>(
-            s.F_fault, d_state, s.d_fault_e_minus, s.d_fault_e_plus,
+            s.F_fault, d_state, s.d_elem_moduli, s.d_fault_e_minus, s.d_fault_e_plus,
             s.d_fault_norm, s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_Dc, d_psi_cur,
             s.cfg.rsf_a, s.cfg.rsf_b, s.cfg.rsf_V0, s.cfg.rsf_f0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_flux_m, s.d_fault_flux_p, d_V_out, d_Gpsi_out);
     }
 }
@@ -1966,39 +2025,31 @@ void dispatch_fault_coupled_jet_rsf(WBAder3DGPU& s, int stage_k,
     int threads = 128;
     int blocks = (total_pts + threads - 1) / threads;
 
-    double rho = s.mesh.rho0;
-    double inv_rho = 1.0 / rho;
-    double Zp = rho * s.mesh.cp0;
-    double Zs = rho * s.mesh.cs0;
-
     if (s.N == 3) {
         kernel_fault_coupled_jet_rsf<3><<<blocks, threads>>>(
-            s.F_fault, stage_k, stages, d_stages, psi_stages,
+            s.F_fault, stage_k, stages, d_stages, psi_stages, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_Dc,
             s.cfg.rsf_a, s.cfg.rsf_b, s.cfg.rsf_V0, s.cfg.rsf_f0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_flux_m, s.d_fault_flux_p,
             s.d_fault_Dstage[stage_k], s.d_fault_psistage[stage_k]);
     } else if (s.N == 4) {
         kernel_fault_coupled_jet_rsf<4><<<blocks, threads>>>(
-            s.F_fault, stage_k, stages, d_stages, psi_stages,
+            s.F_fault, stage_k, stages, d_stages, psi_stages, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_Dc,
             s.cfg.rsf_a, s.cfg.rsf_b, s.cfg.rsf_V0, s.cfg.rsf_f0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_flux_m, s.d_fault_flux_p,
             s.d_fault_Dstage[stage_k], s.d_fault_psistage[stage_k]);
     } else if (s.N == 5) {
         kernel_fault_coupled_jet_rsf<5><<<blocks, threads>>>(
-            s.F_fault, stage_k, stages, d_stages, psi_stages,
+            s.F_fault, stage_k, stages, d_stages, psi_stages, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_Dc,
             s.cfg.rsf_a, s.cfg.rsf_b, s.cfg.rsf_V0, s.cfg.rsf_f0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_flux_m, s.d_fault_flux_p,
             s.d_fault_Dstage[stage_k], s.d_fault_psistage[stage_k]);
     }
@@ -2025,40 +2076,32 @@ void dispatch_fault_corrector_gauss_rsf(WBAder3DGPU& s, double dt_step,
     if (s.cfg.fault_mode == "frozen_gl") fm_code = 1;
     else if (s.cfg.fault_mode == "coupled_gl") fm_code = 2;
 
-    double rho = s.mesh.rho0;
-    double inv_rho = 1.0 / rho;
-    double Zp = rho * s.mesh.cp0;
-    double Zs = rho * s.mesh.cs0;
-
     if (s.N == 3) {
         kernel_fault_corrector_gauss_rsf<3><<<blocks, threads>>>(
             s.F_fault, s.K_pred, s.Q_t, fm_code, dt_step,
-            stages, d_stages, psi_stages, cp_pack, tau_pack, w_pack, s.gl_A,
+            stages, d_stages, psi_stages, cp_pack, tau_pack, w_pack, s.gl_A, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_Dc,
             s.cfg.rsf_a, s.cfg.rsf_b, s.cfg.rsf_V0, s.cfg.rsf_f0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_D, s.d_fault_psi, s.d_fault_V, s.d_fault_flux_m, s.d_fault_flux_p);
     } else if (s.N == 4) {
         kernel_fault_corrector_gauss_rsf<4><<<blocks, threads>>>(
             s.F_fault, s.K_pred, s.Q_t, fm_code, dt_step,
-            stages, d_stages, psi_stages, cp_pack, tau_pack, w_pack, s.gl_A,
+            stages, d_stages, psi_stages, cp_pack, tau_pack, w_pack, s.gl_A, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_Dc,
             s.cfg.rsf_a, s.cfg.rsf_b, s.cfg.rsf_V0, s.cfg.rsf_f0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_D, s.d_fault_psi, s.d_fault_V, s.d_fault_flux_m, s.d_fault_flux_p);
     } else if (s.N == 5) {
         kernel_fault_corrector_gauss_rsf<5><<<blocks, threads>>>(
             s.F_fault, s.K_pred, s.Q_t, fm_code, dt_step,
-            stages, d_stages, psi_stages, cp_pack, tau_pack, w_pack, s.gl_A,
+            stages, d_stages, psi_stages, cp_pack, tau_pack, w_pack, s.gl_A, s.d_elem_moduli,
             s.d_fault_e_minus, s.d_fault_e_plus, s.d_fault_norm,
             s.d_fault_m_node, s.d_fault_p_node, s.d_fault_p_fnode,
             s.d_fault_tau0, s.d_fault_Dc,
             s.cfg.rsf_a, s.cfg.rsf_b, s.cfg.rsf_V0, s.cfg.rsf_f0,
-            inv_rho, s.mesh.lam0, s.mesh.mu0, Zp, Zs, 1.0/Zp, 1.0/Zs,
             s.d_fault_D, s.d_fault_psi, s.d_fault_V, s.d_fault_flux_m, s.d_fault_flux_p);
     }
 }
@@ -2181,6 +2224,7 @@ WBAder3DGPU::WBAder3DGPU(const TetBasis3D& basis_, const TetMesh3D& mesh_, const
 
     alloc_gpu((void**)&d_elem_metric, static_cast<std::size_t>(E) * 10 * sizeof(double));
     alloc_gpu((void**)&d_elem_rin, static_cast<std::size_t>(E) * sizeof(double));
+    alloc_gpu((void**)&d_elem_moduli, static_cast<std::size_t>(E) * 3 * sizeof(double));
     alloc_gpu((void**)&d_face_bc, static_cast<std::size_t>(E) * 4 * sizeof(int));
     alloc_gpu((void**)&d_neigh_elem, static_cast<std::size_t>(E) * 4 * sizeof(int));
     alloc_gpu((void**)&d_face_geom, static_cast<std::size_t>(E) * 16 * sizeof(double));
@@ -2189,6 +2233,21 @@ WBAder3DGPU::WBAder3DGPU(const TetBasis3D& basis_, const TetMesh3D& mesh_, const
     alloc_gpu((void**)&d_fine_push_cf_id, static_cast<std::size_t>(E) * 4 * sizeof(int));
     alloc_gpu((void**)&d_fine_push_perm, static_cast<std::size_t>(E) * 4 * Nfp * sizeof(int));
     alloc_gpu((void**)&d_elem_face_to_fault, static_cast<std::size_t>(E) * 4 * sizeof(int));
+
+    {
+        std::vector<double> h_moduli(static_cast<std::size_t>(E) * 3);
+        const bool has_elem_mat =
+            (static_cast<int>(mesh.elem_rho.size()) == E) &&
+            (static_cast<int>(mesh.elem_lam.size()) == E) &&
+            (static_cast<int>(mesh.elem_mu.size()) == E);
+        for (int e = 0; e < E; ++e) {
+            h_moduli[static_cast<std::size_t>(e) * 3 + 0] = has_elem_mat ? mesh.elem_rho[e] : mesh.rho0;
+            h_moduli[static_cast<std::size_t>(e) * 3 + 1] = has_elem_mat ? mesh.elem_lam[e] : mesh.lam0;
+            h_moduli[static_cast<std::size_t>(e) * 3 + 2] = has_elem_mat ? mesh.elem_mu[e]  : mesh.mu0;
+        }
+        CUDA_CHECK(cudaMemcpy(d_elem_moduli, h_moduli.data(),
+                              static_cast<std::size_t>(E) * 3 * sizeof(double), cudaMemcpyHostToDevice));
+    }
 
     CUDA_CHECK(cudaMemcpy(d_elem_metric, mesh.elem_metric.data(), static_cast<std::size_t>(E) * 10 * sizeof(double), cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(d_elem_rin, mesh.elem_rin.data(), static_cast<std::size_t>(E) * sizeof(double), cudaMemcpyHostToDevice));
@@ -2292,7 +2351,7 @@ WBAder3DGPU::WBAder3DGPU(const TetBasis3D& basis_, const TetMesh3D& mesh_, const
 WBAder3DGPU::~WBAder3DGPU() {
     auto f = [](void* p) { if (p) cudaFree(p); };
     f(d_Dr); f(d_Ds); f(d_Dt); f(d_LIFT); f(d_Wdamp); f(d_Mass); f(d_Fmask);
-    f(d_elem_metric); f(d_elem_rin); f(d_face_bc); f(d_neigh_elem);
+    f(d_elem_metric); f(d_elem_rin); f(d_elem_moduli); f(d_face_bc); f(d_neigh_elem);
     f(d_face_geom); f(d_face_mapP); f(d_coarse_cf_id); f(d_fine_push_cf_id);
     f(d_fine_push_perm); f(d_elem_face_to_fault);
     f(d_Q); f(d_Qbar); f(d_cf_buf);
@@ -2635,13 +2694,13 @@ StepStats WBAder3DGPU::compute_stats() const {
     int blocks = (E + threads - 1) / threads;
     if (N == 3) {
         kernel_element_stats<3><<<blocks, threads>>>(
-            E, mesh.rho0, mesh.lam0, mesh.mu0, d_Q, d_Mass, d_elem_metric, d_reduce_buf);
+            E, d_elem_moduli, d_Q, d_Mass, d_elem_metric, d_reduce_buf);
     } else if (N == 4) {
         kernel_element_stats<4><<<blocks, threads>>>(
-            E, mesh.rho0, mesh.lam0, mesh.mu0, d_Q, d_Mass, d_elem_metric, d_reduce_buf);
+            E, d_elem_moduli, d_Q, d_Mass, d_elem_metric, d_reduce_buf);
     } else if (N == 5) {
         kernel_element_stats<5><<<blocks, threads>>>(
-            E, mesh.rho0, mesh.lam0, mesh.mu0, d_Q, d_Mass, d_elem_metric, d_reduce_buf);
+            E, d_elem_moduli, d_Q, d_Mass, d_elem_metric, d_reduce_buf);
     }
     std::vector<double> h_red(blocks * 3);
     CUDA_CHECK(cudaMemcpy(h_red.data(), d_reduce_buf, blocks * 3 * sizeof(double), cudaMemcpyDeviceToHost));
