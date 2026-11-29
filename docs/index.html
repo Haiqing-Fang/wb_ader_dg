@@ -84,7 +84,7 @@
       <strong>Theory Notes:</strong> <a href="https://github.com/Haiqing-Fang/wb_ader_dg/blob/main/docs/THEORY_FC_WB_ADER_LTS.md">THEORY_FC_WB_ADER_LTS.md</a>
     </div>
     <div>
-      <a class="btn" href="Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf">Preprint PDF (23 pp, 13 Figs, 2.1 MB)</a>
+      <a class="btn" href="Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf">Manuscript PDF (25 pp, 15 Figs, 2.3 MB)</a>
       <a class="btn" href="https://doi.org/10.5281/zenodo.24653350">Zenodo DOI: 10.5281/zenodo.24653350</a>
       <a class="btn" href="https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7767378">Elsevier SSRN (ID: 7767378)</a>
       <a class="btn green" href="paper1_spurious_slip.html">Companion Paper I (Fang et al., 2026)</a>
@@ -192,6 +192,11 @@
   <figure>
     <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig14_complete_rsf_rupture_demo.png" alt="Complete 24 s RSF Aging bilateral dynamic rupture to barrier arrest and post-seismic afterslip under 1:2:4 LTS">
     <figcaption><strong>Figure 14:</strong> Complete 24 s end-to-end Rate-and-State Friction (Dieterich&ndash;Ruina Aging law) bilateral dynamic rupture, spontaneous barrier arrest, and post-seismic afterslip on a graded 1:2:4 LTS triangular mesh with discontinuous static background stress in ker(L<sub>WB</sub>): <code>wb + local_ck</code> blows up at t = 19.83 s, whereas <code>FC-WB-ADER-LTS</code> (<code>coupled_gl</code>) matches an independent GTS WB-RK4 reference to 3.51&times;10<sup>&minus;8</sup> final slip RMS (25,995&times; more accurate than <code>upwind</code>) and 3.10&times;10<sup>&minus;8</sup> barrier afterslip RMS (23,541&times; more accurate than <code>upwind</code>).</figcaption>
+  </figure>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig15_3d_rsf_rupture_to_afterslip.png" alt="3D NVIDIA A100 curved-fault RSF Aging spontaneous rupture to barrier arrest and post-seismic afterslip under 1:2:4 tetrahedral LTS">
+    <figcaption><strong>Figure 15:</strong> Full 3D NVIDIA A100 curved-fault Rate-and-State Friction (Dieterich&ndash;Ruina Aging law) spontaneous rupture, free-surface breakout (z = 0), barrier arrest, and 9&ndash;15 s post-seismic afterslip on 3,600 non-aligned tetrahedra (1:2:4 LTS, 1,000 fault nodes, discontinuous 3D q<sub>eq</sub> in ker(L<sub>WB</sub>)): <code>wb + local_ck</code> blows up at t = 5.39 s, whereas <code>FC-WB-ADER-LTS</code> (<code>coupled_gl</code>, 3.14 s on A100) matches an independent 3D GTS WB-SSP-RK3 reference to 5.15&times;10<sup>&minus;10</sup> full-fault slip RMS (1.64&times;10<sup>7</sup>&times; better than <code>upwind</code>) and 2.35&times;10<sup>&minus;11</sup> 3D barrier-afterslip RMS (4.76&times;10<sup>7</sup>&times; better than <code>upwind</code>).</figcaption>
   </figure>
 
   <h2>4. Citation</h2>

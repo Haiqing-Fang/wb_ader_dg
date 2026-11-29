@@ -2290,6 +2290,471 @@ int run_test_coupled_gl_3d(const std::string& out_json) {
     return 0;
 }
 
+// ============================================================================
+// TEST 6 (3D GPU Full-Cycle RSF): 3D Curved-Fault Rate-and-State Friction
+// (Dieterich-Ruina Aging Law) Spontaneous Radial Rupture -> Free-Surface
+// Breakout -> Barrier Arrest -> Post-Seismic Afterslip under 1:2:4 LTS
+// with Discontinuous 3D Static Background Stress q_eq in ker(L_WB)
+// ============================================================================
+int run_test_rsf_rupture_3d(const std::string& out_json) {
+    std::printf("=== Running Test 6 (3D GPU RSF Aging): Curved-Fault 1:2:4 LTS Rupture-to-Afterslip ===\n");
+    const int N = 3;
+    TetBasis3D basis(N);
+
+    const double rho = 1.0, mu = 1.0, lam = 1.0;
+    TetMesh3D mesh_lts = build_graded_fault_box_tet_mesh(
+        /*Kx=*/10, /*Ky_half=*/6, /*Kz=*/5,
+        /*Lx=*/16.0, /*Ly_half=*/16.0, /*Lz=*/8.0,
+        /*grade_y=*/3.8, /*warp_int=*/0.06,
+        basis, /*max_lts_levels=*/3, rho, mu, lam, BC_ABSORBING);
+    TetMesh3D mesh_gts = collapse_lts_clusters(basis, mesh_lts, 1);
+
+    std::vector<int> cl_counts(mesh_lts.num_clusters, 0);
+    for (int e = 0; e < mesh_lts.num_elems; ++e) cl_counts[mesh_lts.elem_cluster[e]]++;
+    std::printf("  3D curved-fault graded mesh: E=%d tets, F_fault=%d tris (%d fault nodes), clusters=%d (",
+                mesh_lts.num_elems, mesh_lts.num_fault_faces,
+                mesh_lts.num_fault_faces * basis.Nfp, mesh_lts.num_clusters);
+    for (int c = 0; c < mesh_lts.num_clusters; ++c) std::printf("%d%s", cl_counts[c], c + 1 < mesh_lts.num_clusters ? ":" : ")\n");
+
+    const std::size_t fpts = static_cast<std::size_t>(mesh_lts.num_fault_faces) * basis.Nfp;
+    const std::size_t qsz  = static_cast<std::size_t>(mesh_lts.num_elems) * 9 * basis.Np;
+
+    // 1. Construct exact FP64 discontinuous 3D WB static stress field q_eq in ker(L_WB)
+    //    across interior tetrahedra straddling the curved 3D fault barrier & 1:2:4 cluster boundary
+    std::vector<double> q_eq(qsz, 0.0);
+    double res_wb_inf = 0.0, res_upw_inf = 0.0, max_sig_eq = 0.0;
+    {
+        SolverConfig pcfg;
+        pcfg.flux_mode = "wb"; pcfg.pred_mode = "fc_ader";
+        pcfg.ts_mode = "gts"; pcfg.max_lts_levels = 1;
+        pcfg.cfl = 0.34; pcfg.eps = 0.0;
+        WBAder3DGPU probe(basis, mesh_gts, pcfg);
+
+        std::vector<double> zero_tau0(fpts * 3, 0.0), lock_mus(fpts, 1.0e6), lock_mud(fpts, 0.5);
+        std::vector<double> lock_Dc(fpts, 0.4), lock_C0(fpts, 1.0e18);
+        probe.init_fault_parameters(zero_tau0, lock_mus, lock_mud, lock_Dc, lock_C0);
+        probe.upload_state(q_eq);
+
+        double yc_cf = 3.0;
+        for (int e = 0; e < mesh_lts.num_elems; ++e) {
+            if (mesh_lts.elem_cluster[e] == 2) {
+                double cy = 0.0;
+                for (int v = 0; v < 4; ++v) cy += 0.25 * mesh_lts.verts[mesh_lts.elem_verts[e][v]][1];
+                if (cy > 0.0) yc_cf = std::min(yc_cf, cy);
+            }
+        }
+
+        auto add_exact_wb_patch = [&](double xt, double yt, double zt, int Kp_target, uint64_t seed) {
+            std::vector<std::pair<double, int>> cand;
+            for (int e = 0; e < mesh_gts.num_elems; ++e) {
+                bool touch_outer = false;
+                for (int f = 0; f < 4; ++f) {
+                    int bc = mesh_gts.face_bc[e * 4 + f];
+                    if (bc == BC_FREE_SURF || bc == BC_RIGID_DAMP || bc == BC_ABSORBING) touch_outer = true;
+                }
+                if (touch_outer) continue;
+                double cx = 0.0, cy = 0.0, cz = 0.0;
+                for (int v = 0; v < 4; ++v) {
+                    cx += 0.25 * mesh_gts.verts[mesh_gts.elem_verts[e][v]][0];
+                    cy += 0.25 * mesh_gts.verts[mesh_gts.elem_verts[e][v]][1];
+                    cz += 0.25 * mesh_gts.verts[mesh_gts.elem_verts[e][v]][2];
+                }
+                double d2 = (cx - xt)*(cx - xt) + 1.8*(cy - yt)*(cy - yt) + (cz - zt)*(cz - zt);
+                cand.push_back({d2, e});
+            }
+            std::sort(cand.begin(), cand.end());
+            int Kp = std::min(Kp_target, static_cast<int>(cand.size()));
+            std::vector<int> patch_elems(Kp), aff_set;
+            for (int k = 0; k < Kp; ++k) {
+                int pe = cand[k].second;
+                patch_elems[k] = pe;
+                aff_set.push_back(pe);
+                for (int f = 0; f < 4; ++f) {
+                    int nb = mesh_gts.neigh_elem[pe * 4 + f];
+                    if (nb >= 0) aff_set.push_back(nb);
+                }
+            }
+            std::sort(aff_set.begin(), aff_set.end());
+            aff_set.erase(std::unique(aff_set.begin(), aff_set.end()), aff_set.end());
+
+            const int Ka = static_cast<int>(aff_set.size());
+            const int Np = basis.Np;
+            const int n_col = 6 * Kp * Np;
+            const int n_aff_rows = 9 * Ka * Np;
+            std::vector<double> M_rm(static_cast<std::size_t>(n_aff_rows) * n_col, 0.0);
+            std::vector<double> r_col;
+            const double one = 1.0, zero = 0.0;
+            for (int col = 0; col < n_col; ++col) {
+                int sv = col / (Kp * Np);
+                int rem = col % (Kp * Np);
+                int pe = patch_elems[rem / Np];
+                int pm = rem % Np;
+                std::size_t gidx = (static_cast<std::size_t>(pe) * 9 + (3 + sv)) * Np + pm;
+                CUDA_CHECK(cudaMemcpy(probe.d_Q + gidx, &one, sizeof(double), cudaMemcpyHostToDevice));
+                probe.compute_full_residual(r_col, false);
+                CUDA_CHECK(cudaMemcpy(probe.d_Q + gidx, &zero, sizeof(double), cudaMemcpyHostToDevice));
+                for (int ai = 0; ai < Ka; ++ai) {
+                    int ae = aff_set[ai];
+                    for (int v = 0; v < 9; ++v)
+                        for (int m = 0; m < Np; ++m)
+                            M_rm[static_cast<std::size_t>((ai * 9 + v) * Np + m) * n_col + col] =
+                                r_col[(static_cast<std::size_t>(ae) * 9 + v) * Np + m];
+                }
+            }
+            std::vector<std::vector<double>> Qbasis;
+            Qbasis.reserve(n_col);
+            double max_row_nrm = 0.0;
+            std::vector<double> row_nrms(n_aff_rows, 0.0);
+            for (int r = 0; r < n_aff_rows; ++r) {
+                long double s2 = 0.0L;
+                const double* rp = &M_rm[static_cast<std::size_t>(r) * n_col];
+                for (int c = 0; c < n_col; ++c) s2 += static_cast<long double>(rp[c]) * rp[c];
+                row_nrms[r] = static_cast<double>(std::sqrt(s2));
+                max_row_nrm = std::max(max_row_nrm, row_nrms[r]);
+            }
+            for (int r = 0; r < n_aff_rows; ++r) {
+                if (row_nrms[r] < 1.0e-13 * max_row_nrm) continue;
+                std::vector<double> vec(&M_rm[static_cast<std::size_t>(r) * n_col],
+                                        &M_rm[static_cast<std::size_t>(r) * n_col] + n_col);
+                for (int pass = 0; pass < 2; ++pass) {
+                    for (const auto& qv : Qbasis) {
+                        long double dot = 0.0L;
+                        for (int c = 0; c < n_col; ++c) dot += static_cast<long double>(vec[c]) * qv[c];
+                        double d = static_cast<double>(dot);
+                        for (int c = 0; c < n_col; ++c) vec[c] -= d * qv[c];
+                    }
+                }
+                long double s2 = 0.0L;
+                for (int c = 0; c < n_col; ++c) s2 += static_cast<long double>(vec[c]) * vec[c];
+                double nrm = static_cast<double>(std::sqrt(s2));
+                if (nrm > 1.0e-11 * row_nrms[r]) {
+                    double inv = 1.0 / nrm;
+                    for (int c = 0; c < n_col; ++c) vec[c] *= inv;
+                    Qbasis.push_back(std::move(vec));
+                }
+            }
+            std::mt19937_64 rng(seed);
+            std::normal_distribution<double> ndist(0.0, 1.0);
+            std::vector<double> s_eq(n_col, 0.0);
+            for (int c = 0; c < n_col; ++c) s_eq[c] = 0.08 * ndist(rng);
+            for (int pass = 0; pass < 3; ++pass) {
+                for (const auto& qv : Qbasis) {
+                    long double dot = 0.0L;
+                    for (int c = 0; c < n_col; ++c) dot += static_cast<long double>(s_eq[c]) * qv[c];
+                    double d = static_cast<double>(dot);
+                    for (int c = 0; c < n_col; ++c) s_eq[c] -= d * qv[c];
+                }
+            }
+            for (int col = 0; col < n_col; ++col) {
+                int sv = col / (Kp * Np);
+                int rem = col % (Kp * Np);
+                int pe = patch_elems[rem / Np];
+                int pm = rem % Np;
+                q_eq[(static_cast<std::size_t>(pe) * 9 + (3 + sv)) * Np + pm] += s_eq[col];
+            }
+            std::printf("    Built 3D WB patch (Kp=%d tets, rank=%d, null_dim=%d)\n",
+                        Kp, static_cast<int>(Qbasis.size()), n_col - static_cast<int>(Qbasis.size()));
+        };
+
+        add_exact_wb_patch(4.2, 0.0, -3.8, 18, 2026112911ULL);   // Straddles curved fault barrier!
+        add_exact_wb_patch(-4.2, 0.0, -3.8, 18, 2026112912ULL);  // Symmetric fault barrier patch!
+        add_exact_wb_patch(0.0, yc_cf, -3.8, 16, 2026112913ULL); // Straddles 1:2:4 LTS boundary!
+
+        for (double x : q_eq) max_sig_eq = std::max(max_sig_eq, std::abs(x));
+        if (max_sig_eq > 0.0) {
+            double sc = 0.08 / max_sig_eq;
+            for (double& x : q_eq) x *= sc;
+            max_sig_eq = 0.08;
+        }
+        probe.upload_state(q_eq);
+        std::vector<double> r_wb, r_up;
+        probe.compute_full_residual(r_wb, false);
+        for (double x : r_wb) res_wb_inf = std::max(res_wb_inf, std::abs(x));
+
+        SolverConfig ucfg = pcfg;
+        ucfg.flux_mode = "upwind";
+        WBAder3DGPU uprobe(basis, mesh_gts, ucfg);
+        uprobe.init_fault_parameters(zero_tau0, lock_mus, lock_mud, lock_Dc, lock_C0);
+        uprobe.upload_state(q_eq);
+        uprobe.compute_full_residual(r_up, false);
+        for (double x : r_up) res_upw_inf = std::max(res_upw_inf, std::abs(x));
+        std::printf("  Discontinuous 3D q_eq: max|sigma|=%.3e, ||L_WB(q_eq)||_inf=%.3e, ||L_upwind(q_eq)||_inf=%.3e\n",
+                    max_sig_eq, res_wb_inf, res_upw_inf);
+    }
+
+    // 2. Define physical 3D curved-fault RSF Aging parameters & subtract T_eq(q_eq) from h_tau0
+    //    so BOTH wb and upwind start from the EXACT SAME physical total fault traction T_phys0!
+    std::vector<double> h_tau0(fpts * 3, 0.0), h_mus(fpts, 0.65), h_mud(fpts, 0.20);
+    std::vector<double> h_Dc(fpts, 0.05), h_C0(fpts, 0.0), h_D0(fpts, 0.0), h_psi0(fpts, 0.82);
+    std::vector<double> fx(fpts, 0.0), fz(fpts, 0.0), fr(fpts, 0.0);
+
+    const double x_hypo = 0.0, z_hypo = -3.8;
+    for (int fid = 0; fid < mesh_lts.num_fault_faces; ++fid) {
+        const auto& fp = mesh_lts.fault_pairs[fid];
+        double tx = 1.0 - fp.nx * fp.nx, ty = -fp.nx * fp.ny, tz = -fp.nx * fp.nz;
+        double tn = std::sqrt(tx*tx + ty*ty + tz*tz);
+        tx /= tn; ty /= tn; tz /= tn;
+
+        for (int i = 0; i < basis.Nfp; ++i) {
+            std::size_t pf = static_cast<std::size_t>(fid) * basis.Nfp + i;
+            int em = fp.e_minus, ep = fp.e_plus;
+            int mm = mesh_lts.fault_minus_node[pf];
+            int mp = mesh_lts.fault_plus_node[pf];
+            std::size_t gn = static_cast<std::size_t>(em) * basis.Np + mm;
+            double x = mesh_lts.node_x[gn], z = mesh_lts.node_z[gn];
+            double r = std::sqrt((x - x_hypo)*(x - x_hypo) + (z - z_hypo)*(z - z_hypo));
+            fx[pf] = x; fz[pf] = z; fr[pf] = r;
+
+            // Smooth 3D nucleation -> seismogenic patch -> barrier arrest
+            double nuc = 0.11 * std::exp(-std::pow(r / 1.6, 4.0));
+            double patch_w = 0.5 * (1.0 - std::tanh((r - 4.4) / 0.55));
+            double tau_strike = 0.35 + 0.33 * patch_w + nuc;
+            double psi_init   = 0.82 - 0.16 * patch_w - 0.04 * std::exp(-std::pow(r / 1.6, 4.0));
+            double sn0 = -1.0;
+
+            double Tpx = sn0 * fp.nx + tau_strike * tx;
+            double Tpy = sn0 * fp.ny + tau_strike * ty;
+            double Tpz = sn0 * fp.nz + tau_strike * tz;
+
+            // Exact welded elastic traction of q_eq at rest: 0.5 * (sigma^- n + sigma^+ n)
+            double uM[9], uP[9];
+            for (int v = 0; v < 9; ++v) {
+                uM[v] = q_eq[(static_cast<std::size_t>(em) * 9 + v) * basis.Np + mm];
+                uP[v] = q_eq[(static_cast<std::size_t>(ep) * 9 + v) * basis.Np + mp];
+            }
+            double Teqx = 0.5 * ((uM[3]*fp.nx + uM[6]*fp.ny + uM[8]*fp.nz) + (uP[3]*fp.nx + uP[6]*fp.ny + uP[8]*fp.nz));
+            double Teqy = 0.5 * ((uM[6]*fp.nx + uM[4]*fp.ny + uM[7]*fp.nz) + (uP[6]*fp.nx + uP[4]*fp.ny + uP[7]*fp.nz));
+            double Teqz = 0.5 * ((uM[8]*fp.nx + uM[7]*fp.ny + uM[5]*fp.nz) + (uP[8]*fp.nx + uP[7]*fp.ny + uP[5]*fp.nz));
+
+            h_tau0[pf * 3 + 0] = Tpx - Teqx;
+            h_tau0[pf * 3 + 1] = Tpy - Teqy;
+            h_tau0[pf * 3 + 2] = Tpz - Teqz;
+            h_psi0[pf] = psi_init;
+        }
+    }
+
+    const double cfl = 0.34;
+    const double dt0 = cfl * mesh_lts.dt_min_unit_cfl;
+    const double dt_macro = dt0 * double(1 << (mesh_lts.num_clusters - 1));
+    const double T_target = 15.0;
+    const int n_macros = static_cast<int>(std::ceil(T_target / dt_macro));
+    const double T_actual = n_macros * dt_macro;
+    const int mid_step = static_cast<int>(std::round(9.0 / dt_macro));
+    const double t_mid = mid_step * dt_macro;
+    std::printf("  Time setup: dt0=%.5f, dt_macro=%.5f (1:2:4 LTS), n_macros=%d, T_end=%.3f s (afterslip window [%.2f, %.2f] s)\n",
+                dt0, dt_macro, n_macros, T_actual, t_mid, T_actual);
+
+    struct RunOut {
+        std::string label;
+        bool blew_up = false;
+        double blowup_t = -1.0;
+        double wall_s = 0.0;
+        std::vector<double> hist_t, hist_maxV, hist_maxD;
+        std::vector<double> D_mid, D_fin;
+    };
+
+    auto run_lts = [&](const std::string& label, const std::string& flux_m,
+                       const std::string& pred_m, const std::string& fault_m) -> RunOut {
+        RunOut ro;
+        ro.label = label;
+        SolverConfig cfg;
+        cfg.flux_mode = flux_m; cfg.pred_mode = pred_m; cfg.fault_mode = fault_m;
+        cfg.ts_mode = "lts"; cfg.max_lts_levels = mesh_lts.num_clusters;
+        cfg.cfl = cfl; cfg.eps = 0.0;
+        cfg.use_rsf = true; cfg.rsf_a = 0.012; cfg.rsf_b = 0.024; cfg.rsf_V0 = 1.0e-4; cfg.rsf_f0 = 0.60;
+
+        WBAder3DGPU sol(basis, mesh_lts, cfg);
+        sol.upload_state(q_eq);
+        sol.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0, h_D0);
+        sol.init_rsf_state(h_psi0);
+
+        auto t0 = std::chrono::steady_clock::now();
+        ro.hist_t.push_back(0.0);
+        ro.hist_maxV.push_back(0.0);
+        ro.hist_maxD.push_back(0.0);
+
+        for (int s = 1; s <= n_macros; ++s) {
+            double t_cur = s * dt_macro;
+            sol.step_macro((s - 1) * dt_macro, dt0);
+            if (s % 4 == 0 || s == mid_step || s == n_macros) {
+                StepStats st = sol.compute_stats();
+                if (!std::isfinite(st.max_abs_sigma) || !std::isfinite(st.max_slip_rate) ||
+                    st.max_abs_sigma > 1.0e3 || st.max_slip_rate > 1.0e3) {
+                    ro.blew_up = true;
+                    ro.blowup_t = t_cur;
+                    std::printf("  [%s] BLOWUP at t=%.3f s (macrostep %d)\n", label.c_str(), t_cur, s);
+                    break;
+                }
+                ro.hist_t.push_back(t_cur);
+                ro.hist_maxV.push_back(st.max_slip_rate);
+                ro.hist_maxD.push_back(st.max_slip);
+            }
+            if (s == mid_step) {
+                std::vector<double> Vtmp, rtt, pvt;
+                sol.download_fault_state(ro.D_mid, Vtmp, rtt, pvt);
+            }
+        }
+        CUDA_CHECK(cudaDeviceSynchronize());
+        ro.wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (!ro.blew_up) {
+            std::vector<double> Vtmp, rtt, pvt;
+            sol.download_fault_state(ro.D_fin, Vtmp, rtt, pvt);
+            double peakV = 0.0;
+            for (double v : ro.hist_maxV) peakV = std::max(peakV, v);
+            std::printf("  [%s] DONE in %.2f s | maxD=%.5f, peakV=%.4f, V_end=%.3e\n",
+                        label.c_str(), ro.wall_s, ro.hist_maxD.back(), peakV, ro.hist_maxV.back());
+        }
+        return ro;
+    };
+
+    RunOut ro_fc = run_lts("FC-WB-ADER-LTS (coupled_gl)", "wb", "fc_ader", "coupled_gl");
+    RunOut ro_up = run_lts("upwind + local_ck (1:2:4 LTS)", "upwind", "local_ck", "frozen_fwd");
+    RunOut ro_ck = run_lts("wb + local_ck (1:2:4 LTS)", "wb", "local_ck", "frozen_fwd");
+
+    // 3. Independent 3D GTS SSP-RK3 WB reference (dt_rk3 = dt0 / 2)
+    RunOut ro_rk;
+    ro_rk.label = "GTS WB-SSP-RK3 ref";
+    {
+        SolverConfig rcfg;
+        rcfg.flux_mode = "wb"; rcfg.pred_mode = "fc_ader"; rcfg.fault_mode = "coupled_gl";
+        rcfg.ts_mode = "gts"; rcfg.max_lts_levels = 1; rcfg.cfl = cfl; rcfg.eps = 0.0;
+        rcfg.use_rsf = true; rcfg.rsf_a = 0.012; rcfg.rsf_b = 0.024; rcfg.rsf_V0 = 1.0e-4; rcfg.rsf_f0 = 0.60;
+
+        WBAder3DGPU rsol(basis, mesh_gts, rcfg);
+        rsol.upload_state(q_eq);
+        rsol.init_fault_parameters(h_tau0, h_mus, h_mud, h_Dc, h_C0, h_D0);
+        rsol.init_rsf_state(h_psi0);
+
+        const int sub_rk = 2 * (1 << (mesh_lts.num_clusters - 1)); // dt_rk3 = dt0 / 2
+        const double dt_rk = dt_macro / double(sub_rk);
+        auto t0 = std::chrono::steady_clock::now();
+        ro_rk.hist_t.push_back(0.0);
+        ro_rk.hist_maxV.push_back(0.0);
+        ro_rk.hist_maxD.push_back(0.0);
+        for (int s = 1; s <= n_macros; ++s) {
+            double t_base = (s - 1) * dt_macro;
+            for (int k = 0; k < sub_rk; ++k) rsol.step_ssp_rk3(t_base + k * dt_rk, dt_rk);
+            if (s % 4 == 0 || s == mid_step || s == n_macros) {
+                StepStats st = rsol.compute_stats();
+                ro_rk.hist_t.push_back(s * dt_macro);
+                ro_rk.hist_maxV.push_back(st.max_slip_rate);
+                ro_rk.hist_maxD.push_back(st.max_slip);
+            }
+            if (s == mid_step) {
+                std::vector<double> Vtmp, rtt, pvt;
+                rsol.download_fault_state(ro_rk.D_mid, Vtmp, rtt, pvt);
+            }
+        }
+        CUDA_CHECK(cudaDeviceSynchronize());
+        ro_rk.wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::vector<double> Vtmp, rtt, pvt;
+        rsol.download_fault_state(ro_rk.D_fin, Vtmp, rtt, pvt);
+        std::printf("  [%s] DONE in %.2f s | maxD=%.5f, V_end=%.3e\n",
+                    ro_rk.label.c_str(), ro_rk.wall_s, ro_rk.hist_maxD.back(), ro_rk.hist_maxV.back());
+    }
+
+    // 4. Quantitative accuracy metrics across all 3D fault nodes & 3D barrier afterslip zone (r >= 4.8)
+    double sum_fc2 = 0.0, sum_up2 = 0.0, max_fc = 0.0, max_up = 0.0;
+    double bsum_fc2 = 0.0, bsum_up2 = 0.0, bmax_fc = 0.0, bmax_up = 0.0;
+    int n_bar = 0;
+    for (std::size_t i = 0; i < fpts; ++i) {
+        double ef = std::abs(ro_fc.D_fin[i] - ro_rk.D_fin[i]);
+        double eu = std::abs(ro_up.D_fin[i] - ro_rk.D_fin[i]);
+        sum_fc2 += ef * ef; sum_up2 += eu * eu;
+        max_fc = std::max(max_fc, ef); max_up = std::max(max_up, eu);
+        if (fr[i] >= 4.8) {
+            double af_rk = ro_rk.D_fin[i] - ro_rk.D_mid[i];
+            double af_fc = ro_fc.D_fin[i] - ro_fc.D_mid[i];
+            double af_up = ro_up.D_fin[i] - ro_up.D_mid[i];
+            double bef = std::abs(af_fc - af_rk);
+            double beu = std::abs(af_up - af_rk);
+            bsum_fc2 += bef * bef; bsum_up2 += beu * beu;
+            bmax_fc = std::max(bmax_fc, bef); bmax_up = std::max(bmax_up, beu);
+            ++n_bar;
+        }
+    }
+    double rms_fc = std::sqrt(sum_fc2 / double(fpts));
+    double rms_up = std::sqrt(sum_up2 / double(fpts));
+    double brms_fc = std::sqrt(bsum_fc2 / std::max(1, n_bar));
+    double brms_up = std::sqrt(bsum_up2 / std::max(1, n_bar));
+    std::printf("\n=== 3D RSF Aging Accuracy vs Independent 3D GTS WB-SSP-RK3 ===\n");
+    std::printf("  Full 3D Fault Slip RMS (%zu nodes): FC-WB-ADER-LTS = %.3e vs upwind = %.3e (%.1fx better)\n",
+                fpts, rms_fc, rms_up, rms_up / std::max(rms_fc, 1e-30));
+    std::printf("  3D Barrier Afterslip RMS (%d nodes, r>=4.8): FC-WB-ADER-LTS = %.3e vs upwind = %.3e (%.1fx better)\n",
+                n_bar, brms_fc, brms_up, brms_up / std::max(brms_fc, 1e-30));
+
+    auto write_vec = [](std::ostringstream& os, const std::vector<double>& v) {
+        os << "[";
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            if (i) os << ", ";
+            os << v[i];
+        }
+        os << "]";
+    };
+
+    std::ostringstream js;
+    js << std::scientific << std::setprecision(10);
+    js << "{\n"
+       << "  \"test\": \"rsf_rupture_3d\",\n"
+       << "  \"num_elems\": " << mesh_lts.num_elems << ",\n"
+       << "  \"num_fault_faces\": " << mesh_lts.num_fault_faces << ",\n"
+       << "  \"num_fault_nodes\": " << fpts << ",\n"
+       << "  \"N\": " << N << ",\n"
+       << "  \"num_clusters\": " << mesh_lts.num_clusters << ",\n"
+       << "  \"cluster_counts\": [";
+    for (int c = 0; c < mesh_lts.num_clusters; ++c) js << (c ? ", " : "") << cl_counts[c];
+    js << "],\n"
+       << "  \"cfl\": " << cfl << ",\n"
+       << "  \"dt0\": " << dt0 << ",\n"
+       << "  \"dt_macro\": " << dt_macro << ",\n"
+       << "  \"t_mid\": " << t_mid << ",\n"
+       << "  \"T_end\": " << T_actual << ",\n"
+       << "  \"max_sig_eq\": " << max_sig_eq << ",\n"
+       << "  \"res_wb_q_eq\": " << res_wb_inf << ",\n"
+       << "  \"res_upwind_q_eq\": " << res_upw_inf << ",\n"
+       << "  \"wb_local_ck_blew_up\": " << (ro_ck.blew_up ? "true" : "false") << ",\n"
+       << "  \"wb_local_ck_blowup_t\": " << ro_ck.blowup_t << ",\n"
+       << "  \"fc_wall_s\": " << ro_fc.wall_s << ",\n"
+       << "  \"upwind_wall_s\": " << ro_up.wall_s << ",\n"
+       << "  \"rk3_wall_s\": " << ro_rk.wall_s << ",\n"
+       << "  \"fc_maxD\": " << ro_fc.hist_maxD.back() << ",\n"
+       << "  \"rk3_maxD\": " << ro_rk.hist_maxD.back() << ",\n"
+       << "  \"upwind_maxD\": " << ro_up.hist_maxD.back() << ",\n"
+       << "  \"rms_D_fc_vs_rk3\": " << rms_fc << ",\n"
+       << "  \"rms_D_upwind_vs_rk3\": " << rms_up << ",\n"
+       << "  \"max_D_err_fc\": " << max_fc << ",\n"
+       << "  \"max_D_err_upwind\": " << max_up << ",\n"
+       << "  \"slip_rms_gain\": " << (rms_up / std::max(rms_fc, 1e-30)) << ",\n"
+       << "  \"n_barrier_nodes\": " << n_bar << ",\n"
+       << "  \"rms_barrier_afterslip_fc_vs_rk3\": " << brms_fc << ",\n"
+       << "  \"rms_barrier_afterslip_upwind_vs_rk3\": " << brms_up << ",\n"
+       << "  \"barrier_afterslip_rms_gain\": " << (brms_up / std::max(brms_fc, 1e-30)) << ",\n"
+       << "  \"hist_t_fc\": "; write_vec(js, ro_fc.hist_t); js << ",\n"
+       << "  \"hist_maxV_fc\": "; write_vec(js, ro_fc.hist_maxV); js << ",\n"
+       << "  \"hist_t_up\": "; write_vec(js, ro_up.hist_t); js << ",\n"
+       << "  \"hist_maxV_up\": "; write_vec(js, ro_up.hist_maxV); js << ",\n"
+       << "  \"hist_t_ck\": "; write_vec(js, ro_ck.hist_t); js << ",\n"
+       << "  \"hist_maxV_ck\": "; write_vec(js, ro_ck.hist_maxV); js << ",\n"
+       << "  \"hist_t_rk\": "; write_vec(js, ro_rk.hist_t); js << ",\n"
+       << "  \"hist_maxV_rk\": "; write_vec(js, ro_rk.hist_maxV); js << ",\n"
+       << "  \"fault_x\": "; write_vec(js, fx); js << ",\n"
+       << "  \"fault_z\": "; write_vec(js, fz); js << ",\n"
+       << "  \"D_fin_fc\": "; write_vec(js, ro_fc.D_fin); js << ",\n"
+       << "  \"D_fin_up\": "; write_vec(js, ro_up.D_fin); js << ",\n"
+       << "  \"D_fin_rk\": "; write_vec(js, ro_rk.D_fin); js << ",\n"
+       << "  \"D_mid_fc\": "; write_vec(js, ro_fc.D_mid); js << ",\n"
+       << "  \"D_mid_up\": "; write_vec(js, ro_up.D_mid); js << ",\n"
+       << "  \"D_mid_rk\": "; write_vec(js, ro_rk.D_mid); js << "\n"
+       << "}\n";
+
+    if (!out_json.empty()) {
+        std::ofstream f(out_json);
+        f << js.str();
+        std::printf("Saved Test 6 (3D RSF Rupture-to-Afterslip) JSON to %s\n", out_json.c_str());
+    }
+    return 0;
+}
+
 } // namespace wb_ader3d
 
 int main(int argc, char** argv) {
@@ -2351,6 +2816,8 @@ int main(int argc, char** argv) {
             return wb_ader3d::run_test_speedup_bench(mesh_dir, out_json);
         } else if (test == "coupled_gl_3d") {
             return wb_ader3d::run_test_coupled_gl_3d(out_json);
+        } else if (test == "rsf_rupture_3d") {
+            return wb_ader3d::run_test_rsf_rupture_3d(out_json);
         } else if (test == "tpv5") {
             if (mesh_path.empty()) {
                 throw std::runtime_error("--mesh=<path.msh> is required for --test=tpv5");

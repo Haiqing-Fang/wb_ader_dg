@@ -15,7 +15,7 @@
 
 | Manuscript | Authors | Format | PDF |
 |---|---|---|---|
-| **Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture** | Haiqing Fang (2026) | *J. Comput. Phys.* preprint, 23 pp (13 figs) | [`Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf`](papers/Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf) · [SSRN 7767378](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7767378) |
+| **Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture** | Haiqing Fang (2026) | *J. Comput. Phys.* manuscript, 25 pp (15 figs) | [`Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf`](papers/Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf) · [SSRN 7767378](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7767378) |
 | **Upwind-Type Dissipation of Stress Causes Spurious Slip on Frictional Faults in Dynamic Rupture Simulations** *(Companion Paper I)* | Haiqing Fang, Changjiang Fang, Wenqiang Zhang, Zijia Wang, Zhenguo Zhang (2026) | *JGR: Solid Earth* manuscript (v4) | [`Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf`](papers/Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf) |
 | **Supporting Information for Companion Paper I** | Haiqing Fang et al. (2026) | *JGR: Solid Earth* SI (v4) | [`Paper1_Fang_etal_2026_Supporting_Information.pdf`](papers/Paper1_Fang_etal_2026_Supporting_Information.pdf) |
 
@@ -78,7 +78,7 @@ Complete proofs are provided in [`docs/THEORY_FC_WB_ADER_LTS.md`](docs/THEORY_FC
 
 ## Verification Results & Figures (`FC-WB-ADER-LTS`)
 
-All 14 multi-panel figures (`.png` and `.pdf` in [`figures/paper2_fc_wb_ader_lts/`](figures/paper2_fc_wb_ader_lts/)) are generated directly from the archived 2D and 3D GPU benchmark outputs via [`code/plot_paper2_figures.py`](code/plot_paper2_figures.py) (Figures 1–13) and [`code/theory_2d/run_complete_rsf_demo.py`](code/theory_2d/run_complete_rsf_demo.py) (Figure 14).
+All 15 multi-panel figures (`.png` and `.pdf` in [`figures/paper2_fc_wb_ader_lts/`](figures/paper2_fc_wb_ader_lts/)) are generated directly from the archived 2D and 3D GPU benchmark outputs via [`code/plot_paper2_figures.py`](code/plot_paper2_figures.py) (Figures 1–13 & 15) and [`code/theory_2d/run_complete_rsf_demo.py`](code/theory_2d/run_complete_rsf_demo.py) (Figure 14).
 
 ### Figure 1: Complex Stability Regions and Imaginary-Axis $M \bmod 4$ Dichotomy
 ![Figure 1: Imaginary-axis stability regions and amplification excess](figures/paper2_fc_wb_ader_lts/fig1_imaginary_axis_stability.png)
@@ -122,6 +122,9 @@ All 14 multi-panel figures (`.png` and `.pdf` in [`figures/paper2_fc_wb_ader_lts
 ### Figure 14: End-to-End 24 s Rate-and-State Friction (RSF Aging) Bilateral Rupture, Barrier Arrest, and Post-Seismic Afterslip (`1:2:4` LTS)
 ![Figure 14: Complete 24 s RSF Aging bilateral dynamic rupture to barrier arrest and post-seismic afterslip under 1:2:4 LTS](figures/paper2_fc_wb_ader_lts/fig14_complete_rsf_rupture_demo.png)
 
+### Figure 15: 3D NVIDIA A100 Curved-Fault Rate-and-State Friction (RSF Aging) Spontaneous Rupture, Free-Surface Breakout, Barrier Arrest, and Post-Seismic Afterslip (`1:2:4` LTS)
+![Figure 15: 3D NVIDIA A100 curved-fault RSF Aging spontaneous rupture to barrier arrest and post-seismic afterslip under 1:2:4 tetrahedral LTS](figures/paper2_fc_wb_ader_lts/fig15_3d_rsf_rupture_to_afterslip.png)
+
 ---
 
 ## Selected Figures from Companion Paper I (Fang et al., 2026)
@@ -155,6 +158,7 @@ All 18 revised figures from [`Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Sp
 | **Theorem 3 Universal Active Friction (LSW + RSF Aging/Slip, 2D & 3D CUDA)** | `frozen_fwd`: `0.95–1.36`; `frozen_gl`: `2.00–2.02` | `coupled_gl`: `4.03–4.08` ($N=3$), `5.05–5.14` ($N=4$), `6.11–6.24` ($N=5$; 3D LSW `5.02e-14`, 3D RSF-Aging `4.69e-14`) | [`test5_coupled_gl_3d.json`](code/cuda3d/results/test5_coupled_gl_3d.json) |
 | **2D Quasi-Static RSF Afterslip & Bimaterial WB ($Z^+/Z^- = 2.5$, 1:2:4 LTS)** | `upwind` inflates RSF creep `+30–48%` (`5.5e-9` err, `2.8e-2` stress err) & bimat slip `1.17e-3` | Exact energy identity `0.00e+00`; bimat barrier slip `0.0`; RSF slip err `3.5–4.0e-20` (`1.5e11×` better) | [`g5_coupled_gl_and_bimaterial.json`](code/theory_2d/results/g5_coupled_gl_and_bimaterial.json) |
 | **2D 24 s Full-Cycle RSF Aging Bilateral Rupture → Arrest → Afterslip (1:2:4 LTS)** | `wb+local_ck` blows up at `19.83 s`; `upwind` slip RMS `9.12e-4`, barrier afterslip RMS `7.30e-4` | Matches GTS WB-RK4 ref: slip RMS `3.51e-8` (`25,995×` better), barrier afterslip RMS `3.10e-8` (`23,541×` better) | [`complete_rsf_demo_summary.json`](code/theory_2d/results/complete_rsf_demo_summary.json) |
+| **3D A100 Curved-Fault RSF Aging Rupture → Arrest → Afterslip (1:2:4 LTS, `3,600` Tets)** | `wb+local_ck` blows up at `5.39 s`; `upwind` slip RMS `8.44e-3`, barrier afterslip RMS `1.12e-3` | Matches 3D GTS WB-SSP-RK3 ref in `3.14 s`: slip RMS `5.15e-10` (`1.64e7×` better), barrier afterslip RMS `2.35e-11` (`4.76e7×` better) | [`test6_rsf_rupture_3d.json`](code/cuda3d/results/test6_rsf_rupture_3d.json) |
 | **3-Tier Speedup (A100 vs. GTS / `C=0.10` / 48-Core EPYC)** | 48-core EPYC `C=0.10` GTS: `5.05 hr` for 30 s TPV5 | `2.18–2.60×` LTS/GTS; `4.98–7.17×` vs. `C=0.10/0.08`; `7.45–8.77×` vs. 48c EPYC (`42.7×` combined) | [`test4_speedup_bench_3d.json`](code/cuda3d/results/test4_speedup_bench_3d.json) |
 
 ---
@@ -178,6 +182,7 @@ cd code/cuda3d
 make
 python3 scripts/gen_tpv5_meshes.py h500 h300
 CUDA_VISIBLE_DEVICES=0 ./wb_ader3d_gpu --test=coupled_gl_3d --out_json=results/test5_coupled_gl_3d.json
+CUDA_VISIBLE_DEVICES=0 ./wb_ader3d_gpu --test=rsf_rupture_3d --out_json=results/test6_rsf_rupture_3d.json
 CUDA_VISIBLE_DEVICES=0 ./wb_ader3d_gpu --test=p4b_lts_blowup --mesh=meshes/tpv5_lts_h500.msh --out_json=results/test_g3_p4b_lts_3d.json
 CUDA_VISIBLE_DEVICES=0 ./wb_ader3d_gpu --test=speedup_bench --mesh_dir=meshes --out_json=results/test4_speedup_bench_3d.json
 CUDA_VISIBLE_DEVICES=0 ./wb_ader3d_gpu --test=tpv5 --mesh=meshes/tpv5_lts_h500.msh --flux=wb --pred=fc_ader --ts=lts --lts_levels=5 --cfl=0.38 --eps=0.0 --tend=30.0 --out_json=results/tpv5_h500_wb_fc_ader_lts_cfl038.json

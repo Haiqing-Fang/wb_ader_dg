@@ -1234,6 +1234,104 @@ def make_fig13():
     save_fig(fig, "fig13_architectural_paradigm_comparison")
 
 
+def make_fig15():
+    d = json.load(open(os.path.join(R3D, "test6_rsf_rupture_3d.json")))
+    fx = np.array(d["fault_x"], dtype=float)
+    fz = np.array(d["fault_z"], dtype=float)
+    fr = np.sqrt((fx - 0.0) ** 2 + (fz + 3.8) ** 2)
+
+    D_fc = np.array(d["D_fin_fc"], dtype=float)
+    D_up = np.array(d["D_fin_up"], dtype=float)
+    D_rk = np.array(d["D_fin_rk"], dtype=float)
+    af_fc = D_fc - np.array(d["D_mid_fc"], dtype=float)
+    af_up = D_up - np.array(d["D_mid_up"], dtype=float)
+    af_rk = D_rk - np.array(d["D_mid_rk"], dtype=float)
+
+    err_D_fc = np.maximum(np.abs(D_fc - D_rk), 1e-16)
+    err_D_up = np.maximum(np.abs(D_up - D_rk), 1e-16)
+    bar_mask = fr >= 4.8
+    err_af_fc = np.maximum(np.abs(af_fc[bar_mask] - af_rk[bar_mask]), 1e-16)
+    err_af_up = np.maximum(np.abs(af_up[bar_mask] - af_rk[bar_mask]), 1e-16)
+
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(13.8, 4.3))
+
+    # Panel (a): 3D Curved-Fault Plane Final Slip D(x, z, 15 s) for FC-WB-ADER-LTS
+    vmax_d = max(1.2, float(np.max(D_fc)))
+    cf = ax1.tricontourf(fx, fz, D_fc, levels=np.linspace(0.0, vmax_d, 37), cmap="inferno")
+    cb = fig.colorbar(cf, ax=ax1, pad=0.02)
+    cb.set_label(r"3D final slip $D_{\mathrm{FC}}(x,z,15\,\mathrm{s})$")
+    th = np.linspace(0, 2 * np.pi, 300)
+    xc_r = 4.4 * np.cos(th)
+    zc_r = -3.8 + 4.4 * np.sin(th)
+    vis = zc_r <= 0.0
+    xc_r = np.where(vis, xc_r, np.nan)
+    zc_r = np.where(vis, zc_r, np.nan)
+    ax1.plot(xc_r, zc_r, color="cyan", ls="--", lw=1.2, label="Seismogenic boundary ($r=4.4$)")
+    ax1.plot(0.0, -3.8, marker="*", color="#66ffcc", ms=9.0, mec="#111111", mew=0.6, ls="none", label="Hypocenter $(0, -3.8)$")
+    ax1.axhline(0.0, color="#222222", lw=1.5)
+    ax1.set_xlim(-8.0, 8.0)
+    ax1.set_ylim(-8.0, 0.25)
+    ax1.set_xlabel("Along-strike $x$")
+    ax1.set_ylabel("Depth $z$ ($z=0$ free surface)")
+    ax1.set_title("(a) 3D Curved-Fault RSF Final Slip (1:2:4 LTS)", fontweight="bold")
+    ax1.legend(loc="lower right", frameon=True, framealpha=0.92, fontsize=6.4)
+
+    # Panel (b): Pointwise 3D Final Slip & Barrier Afterslip Error vs GTS WB-SSP-RK3
+    ax2.semilogy(fr, err_D_up, "o", color=C_RED, ms=2.6, alpha=0.55, label=f"upwind slip err (RMS {d['rms_D_upwind_vs_rk3']:.2e})")
+    ax2.semilogy(fr[bar_mask], err_af_up, "s", color="#E69F00", ms=2.5, alpha=0.60,
+                 label=f"upwind barrier afterslip (RMS {d['rms_barrier_afterslip_upwind_vs_rk3']:.2e})")
+    ax2.semilogy(fr, err_D_fc, "o", color=C_GREEN, ms=2.6, alpha=0.65,
+                 label=f"FC-WB-ADER-LTS slip (RMS {d['rms_D_fc_vs_rk3']:.2e})")
+    ax2.semilogy(fr[bar_mask], err_af_fc, "^", color=C_BLUE, ms=2.5, alpha=0.70,
+                 label=f"FC-WB barrier afterslip (RMS {d['rms_barrier_afterslip_fc_vs_rk3']:.2e})")
+    ax2.axvline(4.8, color="#444444", ls=":", lw=1.0)
+    ax2.text(5.0, 2e-7, "Barrier\nafterslip\n($r \\geq 4.8$)", fontsize=6.7, color="#333333", fontweight="bold")
+    ax2.set_ylim(1e-13, 3e-1)
+    ax2.set_xlim(0.0, 7.2)
+    ax2.set_xlabel("Radial distance $r$ from hypocenter")
+    ax2.set_ylabel("Pointwise 3D error vs. GTS WB-RK3")
+    ax2.set_title("(b) 3D Pointwise Error Across 1,000 Fault Nodes", fontweight="bold")
+    ax2.legend(loc="center left", bbox_to_anchor=(0.01, 0.45), frameon=True, framealpha=0.94, fontsize=5.8)
+    ax2.text(0.03, 0.04,
+             f"3D accuracy gain vs. upwind:\n"
+             f"  Full-fault slip: {d['slip_rms_gain']:.2e}x\n"
+             f"  Barrier afterslip: {d['barrier_afterslip_rms_gain']:.2e}x",
+             transform=ax2.transAxes, fontsize=6.5, color="#004D40", fontweight="bold",
+             bbox=dict(boxstyle="round,pad=0.25", facecolor="#eefaf3", edgecolor=C_GREEN, alpha=0.95))
+
+    # Panel (c): 3D Peak Slip-Rate History max|V(t)|
+    t_rk = np.array(d["hist_t_rk"], dtype=float)
+    v_rk = np.array(d["hist_maxV_rk"], dtype=float)
+    t_fc = np.array(d["hist_t_fc"], dtype=float)
+    v_fc = np.array(d["hist_maxV_fc"], dtype=float)
+    t_up = np.array(d["hist_t_up"], dtype=float)
+    v_up = np.array(d["hist_maxV_up"], dtype=float)
+    t_ck = np.array(d["hist_t_ck"], dtype=float)
+    v_ck = np.array(d["hist_maxV_ck"], dtype=float)
+
+    ax3.semilogy(t_rk[1:], np.maximum(v_rk[1:], 1e-7), color="black", lw=2.3, label="3D GTS WB-SSP-RK3 ref")
+    ax3.semilogy(t_fc[1:], np.maximum(v_fc[1:], 1e-7), color=C_GREEN, ls="--", lw=2.0,
+                 label=f"FC-WB-ADER-LTS (1:2:4, {d['fc_wall_s']:.1f} s A100)")
+    ax3.semilogy(t_up[1:], np.maximum(v_up[1:], 1e-7), color=C_RED, lw=1.5,
+                 label="upwind + local_ck (1:2:4 LTS)")
+    ax3.semilogy(t_ck[1:], np.maximum(v_ck[1:], 1e-7), color=C_GOLD, ls=":", lw=1.8,
+                 label=f"wb + local_ck (BLOWUP {d['wb_local_ck_blowup_t']:.2f} s)")
+    ax3.scatter([t_ck[-1]], [max(v_ck[-1], 1e-7)], color=C_GOLD, marker="X", s=60, zorder=5)
+    ax3.axvspan(d["t_mid"], d["T_end"], color="#eefaf3", alpha=0.65, zorder=0)
+    ax3.text(0.5 * (d["t_mid"] + d["T_end"]), 1.8e-2,
+             f"3D post-seismic\nafterslip\n({d['t_mid']:.0f}–{d['T_end']:.0f} s)",
+             ha="center", fontsize=6.9, color="#004D40", fontweight="bold")
+    ax3.set_xlim(0.0, d["T_end"])
+    ax3.set_ylim(5e-3, 1.5)
+    ax3.set_xlabel("Physical time $t$ (s)")
+    ax3.set_ylabel(r"3D peak RSF slip rate $\max|V(\mathbf{x},t)|$")
+    ax3.set_title("(c) 3D A100 Curved-Fault RSF Slip-Rate History", fontweight="bold")
+    ax3.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=6.2)
+
+    fig.tight_layout()
+    save_fig(fig, "fig15_3d_rsf_rupture_to_afterslip")
+
+
 if __name__ == "__main__":
     make_fig1()
     make_fig2()
@@ -1248,4 +1346,5 @@ if __name__ == "__main__":
     make_fig11()
     make_fig12()
     make_fig13()
-    print("ALL 13 PAPER II FIGURES GENERATED SUCCESSFULLY.")
+    make_fig15()
+    print("ALL PAPER II FIGURES (1-13 & 15) GENERATED SUCCESSFULLY.")
