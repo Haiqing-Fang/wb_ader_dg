@@ -81,6 +81,27 @@ def get_fc_ader_weights(N, variant='optimal'):
         return [1.0 / math.factorial(k) for k in range(1, M)]
 
 
+def build_gl_collocation_matrix(Qt):
+    """
+    Build exact Q_t-point Gauss-Legendre spectral integration (collocation) matrix A^{GL} on [0, 1]:
+      tau_j = (1 + xi_j) / 2 in (0, 1),   w_j = w_GL_j / 2,
+      A_{j, m} = int_0^{tau_j} ell_m(s) ds   (j, m = 0 .. Q_t - 1),
+    satisfying sum_m A_{j, m} = tau_j and sum_j w_j A_{j, m} = w_m (1 - tau_m) to machine precision.
+    """
+    from numpy.polynomial import Polynomial as Poly
+    xi, w = np.polynomial.legendre.leggauss(Qt)
+    tau = 0.5 * (1.0 + xi)
+    wt = 0.5 * w
+    A = np.zeros((Qt, Qt), dtype=np.float64)
+    for m in range(Qt):
+        roots = np.delete(tau, m)
+        ell = Poly.fromroots(roots)
+        ell = ell / float(ell(tau[m]))
+        integ = ell.integ()
+        A[:, m] = integ(tau) - float(integ(0.0))
+    return tau, wt, A
+
+
 # ============================================================================
 # 2. PKDO Orthonormal Modal Basis on Reference Triangle {(r,s): r,s>=-1, r+s<=0}
 # ============================================================================
@@ -206,16 +227,19 @@ def build_pkdo_reference_element(N):
 class TriDG2D:
     def __init__(self, mesh, N=3, flux='wb', bc='rigid', rho=1.0, mu=1.0,
                  eps=0.0, eps_scaling='cell',
-                 tau0_fn=None, mus_fn=None, mud=0.525, Dc=0.35, use_gpu=False):
+                 tau0_fn=None, mus_fn=None, mud=0.525, Dc=0.35,
+                 weakening_law='linear', use_gpu=False):
         """
         Args:
           mesh: dict returned by meshes_tri2d.*
           N: polynomial degree (N=3 -> order 4, N=4 -> order 5, N=5 -> order 6)
           flux: 'wb' (alpha_v=1, alpha_s=0) or 'upwind' (alpha_v=1, alpha_s=1)
           bc: 'rigid' (v*=0, s_n*=s_n^- - Z v^-, vanishes at rest for ANY stress!) or 'absorbing' (incoming char = 0)
+          rho, mu: scalar or per-element (K,) arrays supporting heterogeneous / bimaterial media (Z^- != Z^+)
           eps: modal velocity damping parameter (0.0 for FC-WB-ADER; >0 only for testing lagged+global_eps baseline)
           eps_scaling: 'cell' -> eps * (c / (2*r_in_e)) * (deg/N)^2;
                        'global_min_dt' -> P4b scaling (eps_dt / dt_min) * (deg/N)^2 where eps_dt = eps * dt_min * c / (2*r_in_min)!
+          weakening_law: 'linear' (S = mus - (mus-mud)*min(D/Dc,1)) or 'exp' (S = mud + (mus-mud)*exp(-D/Dc))
         """
         self.mesh = mesh
         self.N = N
@@ -225,10 +249,23 @@ class TriDG2D:
         self.K = mesh['K']
         self.flux = flux
         self.bc = bc
-        self.rho = float(rho)
-        self.mu = float(mu)
-        self.c = math.sqrt(self.mu / self.rho)
-        self.Z = math.sqrt(self.rho * self.mu)
+        self.weakening_law = weakening_law
+        if np.ndim(rho) == 0:
+            self.rho_elem = np.full(self.K, float(rho), dtype=np.float64)
+            self.rho = float(rho)
+        else:
+            self.rho_elem = np.asarray(rho, dtype=np.float64).reshape(self.K)
+            self.rho = float(np.mean(self.rho_elem))
+        if np.ndim(mu) == 0:
+            self.mu_elem = np.full(self.K, float(mu), dtype=np.float64)
+            self.mu = float(mu)
+        else:
+            self.mu_elem = np.asarray(mu, dtype=np.float64).reshape(self.K)
+            self.mu = float(np.mean(self.mu_elem))
+        self.c_elem = np.sqrt(self.mu_elem / self.rho_elem)
+        self.Z_elem = np.sqrt(self.rho_elem * self.mu_elem)
+        self.c = float(np.max(self.c_elem))
+        self.Z = float(np.mean(self.Z_elem))
         self.alpha_v = 1.0
         self.alpha_s = 1.0 if flux == 'upwind' else 0.0
         self.eps = float(eps)
@@ -317,18 +354,37 @@ class TriDG2D:
         if self.eps == 0.0:
             self.damp_rate = np.zeros((self.K, self.Np), dtype=np.float64)
         elif self.eps_scaling == 'global_min_dt':
-            # P4b global rate Gamma = eps * (c / (2 * r_in_min)): coarse cells see Gamma * dt_ell = Gamma * 2^ell * dt_0!
-            gamma_global = self.eps * (self.c / (2.0 * self.r_in_min))
+            # P4b global rate Gamma = eps * max_e(c_e / (2 * r_in_e)): coarse cells see Gamma * dt_ell = Gamma * 2^ell * dt_0!
+            gamma_global = self.eps * float(np.max(self.c_elem / (2.0 * self.r_in)))
             self.damp_rate = np.full((self.K, 1), gamma_global) * w_deg[None, :]
         else:
-            self.damp_rate = (self.eps * self.c / (2.0 * self.r_in))[:, None] * w_deg[None, :]
+            self.damp_rate = (self.eps * self.c_elem / (2.0 * self.r_in))[:, None] * w_deg[None, :]
 
         # Precompute LTS cluster index lists and cross-level interface masks
         self.level_cells = [np.where(self.levels == ell)[0] for ell in range(self.max_level + 1)]
         self.leq_cells = [np.where(self.levels <= ell)[0] for ell in range(self.max_level + 1)]
 
+        # Precompute Gauss-Legendre spectral collocation integration matrix A^{GL} on [0, 1]
+        self.gl_tau_u, self.gl_w_u, self.gl_A = build_gl_collocation_matrix(self.N + 1)
+
         # Move static arrays to GPU if use_gpu is enabled
         xp = self.xp
+        self.rho_d = xp.asarray(self.rho_elem)[:, None]      # (K, 1)
+        self.mu_d = xp.asarray(self.mu_elem)[:, None]        # (K, 1)
+        self.Zm_d = xp.asarray(self.Z_elem)[:, None, None]   # (K, 1, 1)
+        self.Zp_d = xp.asarray(self.Z_elem[self.nbr_e])[:, :, None]  # (K, 3, 1)
+        self.Zsum_d = self.Zm_d + self.Zp_d
+        if self.n_fault > 0:
+            self.ZA_d = xp.asarray(self.Z_elem[self.fault_eA])[:, None]
+            self.ZB_d = xp.asarray(self.Z_elem[self.fault_eB])[:, None]
+            self.ZAB_sum_d = self.ZA_d + self.ZB_d
+            self.eta_fault_d = (self.ZA_d * self.ZB_d) / self.ZAB_sum_d
+        else:
+            self.ZA_d = xp.zeros((0, 1), dtype=xp.float64)
+            self.ZB_d = xp.zeros((0, 1), dtype=xp.float64)
+            self.ZAB_sum_d = xp.ones((0, 1), dtype=xp.float64)
+            self.eta_fault_d = xp.ones((0, 1), dtype=xp.float64)
+        self.gl_A_d = xp.asarray(self.gl_A)
         self.Dr_d = xp.asarray(self.ref['Dr'])
         self.Ds_d = xp.asarray(self.ref['Ds'])
         self.DrT_d = xp.ascontiguousarray(self.Dr_d.T)
@@ -414,19 +470,19 @@ class TriDG2D:
         vh = q_np[0] @ Vq.T
         sxh = q_np[1] @ Vq.T
         syh = q_np[2] @ Vq.T
-        err2 = np.sum(self.J[:, None] * wq[None, :] * (self.rho * (vh - ve) ** 2 + ((sxh - sxe) ** 2 + (syh - sye) ** 2) / self.mu))
+        err2 = np.sum(self.J[:, None] * wq[None, :] * (self.rho_elem[:, None] * (vh - ve) ** 2 + ((sxh - sxe) ** 2 + (syh - sye) ** 2) / self.mu_elem[:, None]))
         return math.sqrt(float(err2))
 
     def energy(self, q):
-        """Exact discrete elastic energy E_h = sum_e (J_e / 2) * (rho ||v_e||^2 + (||sx_e||^2 + ||sy_e||^2)/mu)."""
+        """Exact discrete elastic energy E_h = sum_e (J_e / 2) * (rho_e ||v_e||^2 + (||sx_e||^2 + ||sy_e||^2)/mu_e)."""
         xp = self.xp
         J_d = xp.asarray(self.J)[:, None]
-        e = 0.5 * xp.sum(J_d * (self.rho * q[0] ** 2 + (q[1] ** 2 + q[2] ** 2) / self.mu))
+        e = 0.5 * xp.sum(J_d * (self.rho_d * q[0] ** 2 + (q[1] ** 2 + q[2] ** 2) / self.mu_d))
         return float(e)
 
     def dt_min_of(self, C):
-        """SeisSol insphere CFL convention: dt_0 = C * (2 * r_in_min) / ((2*N + 1) * c)."""
-        return float(C) * (2.0 * self.r_in_min) / ((2 * self.N + 1) * self.c)
+        """SeisSol insphere CFL convention: dt_0 = C * min_e (2 * r_in_e / ((2*N + 1) * c_e))."""
+        return float(C) * float(np.min((2.0 * self.r_in) / ((2 * self.N + 1) * self.c_elem)))
 
     # ------------------------------------------------------------------------
     # Element-Local & Full Spatial Operators (Nonlinear & Linearized Tangent)
@@ -441,11 +497,11 @@ class TriDG2D:
         v_r, v_s = v @ DrT, v @ DsT
 
         r = xp.empty_like(q)
-        r[0] = (self.rx_d * sx_r + self.sx_d * sx_s + self.ry_d * sy_r + self.sy_d * sy_s) / self.rho
+        r[0] = (self.rx_d * sx_r + self.sx_d * sx_s + self.ry_d * sy_r + self.sy_d * sy_s) / self.rho_d
         if self.eps != 0.0:
             r[0] -= self.damp_d * v
-        r[1] = self.mu * (self.rx_d * v_r + self.sx_d * v_s)
-        r[2] = self.mu * (self.ry_d * v_r + self.sy_d * v_s)
+        r[1] = self.mu_d * (self.rx_d * v_r + self.sx_d * v_s)
+        r[2] = self.mu_d * (self.ry_d * v_r + self.sy_d * v_s)
         return r
 
     def _traces(self, q):
@@ -466,32 +522,106 @@ class TriDG2D:
         scale_dvy = self.fscale_d * self.ny_d * dv_flux
         L0, L1, L2 = self.Lift_refT_d[0], self.Lift_refT_d[1], self.Lift_refT_d[2]
         out = xp.empty((3, self.K, self.Np), dtype=xp.float64)
-        out[0] = (scale_dsn[:, 0] @ L0 + scale_dsn[:, 1] @ L1 + scale_dsn[:, 2] @ L2) / self.rho
-        out[1] = self.mu * (scale_dvx[:, 0] @ L0 + scale_dvx[:, 1] @ L1 + scale_dvx[:, 2] @ L2)
-        out[2] = self.mu * (scale_dvy[:, 0] @ L0 + scale_dvy[:, 1] @ L1 + scale_dvy[:, 2] @ L2)
+        out[0] = (scale_dsn[:, 0] @ L0 + scale_dsn[:, 1] @ L1 + scale_dsn[:, 2] @ L2) / self.rho_d
+        out[1] = self.mu_d * (scale_dvx[:, 0] @ L0 + scale_dvx[:, 1] @ L1 + scale_dvx[:, 2] @ L2)
+        out[2] = self.mu_d * (scale_dvy[:, 0] @ L0 + scale_dvy[:, 1] @ L1 + scale_dvy[:, 2] @ L2)
         return out
+
+    def _eval_strength(self, D):
+        xp = self.xp
+        if self.weakening_law == 'exp':
+            return self.mud + (self.mus_d - self.mud) * xp.exp(-D / self.Dc)
+        return self.mus_d - (self.mus_d - self.mud) * xp.minimum(xp.maximum(D / self.Dc, 0.0), 1.0)
 
     def friction_solve(self, vA, sA, vB, sB, D):
         """
-        Exact Godunov Riemann friction solver on y=0 (normal nF = (0, +1) from B to A):
-          b+ = sA + Z * vA  (from A above, y > 0)
-          a- = sB - Z * vB  (from B below, y < 0)
-          P  = tau0 + 0.5 * (b+ + a-)
+        Exact bimaterial Godunov Riemann friction solver on y=0 (normal nF = (0, +1) from B to A):
+          b+ = sA + Z_A * vA  (from A above, y > 0)
+          a- = sB - Z_B * vB  (from B below, y < 0)
+          P  = tau0 + (Z_B * b+ + Z_A * a-) / (Z_A + Z_B),   eta = Z_A Z_B / (Z_A + Z_B)
+        Reduces identically to the homogeneous formula when Z_A = Z_B = Z.
         Returns s_star, vA_star, vB_star, V_slip, T_total, slide_mask.
         """
         xp = self.xp
-        Z = self.Z
-        bp = sA + Z * vA
-        am = sB - Z * vB
-        P = self.tau0_d + 0.5 * (bp + am)
-        S = self.mus_d - (self.mus_d - self.mud) * xp.minimum(D / self.Dc, 1.0)
+        bp = sA + self.ZA_d * vA
+        am = sB - self.ZB_d * vB
+        P = self.tau0_d + (self.ZB_d * bp + self.ZA_d * am) / self.ZAB_sum_d
+        S = self._eval_strength(D)
         slide = xp.abs(P) > S
         T = xp.where(slide, S * xp.sign(P), P)
-        V = (2.0 / Z) * (P - T)
+        V = (P - T) / self.eta_fault_d
         s_star = T - self.tau0_d
-        vA_star = (bp - s_star) / Z
-        vB_star = (s_star - am) / Z
+        vA_star = (bp - s_star) / self.ZA_d
+        vB_star = (s_star - am) / self.ZB_d
         return s_star, vA_star, vB_star, V, T, slide
+
+    def fault_jet_eval(self, vA_der, sA_der, vB_der, sB_der, D_der):
+        """
+        Theorem 3: Exact univariate Cauchy-product Taylor-jet differentiation of the nonlinear
+        frictional Riemann solver at stage k = r + 1 (r = len(vA_der) - 1 >= 1).
+        Inputs are lists of unscaled time derivatives [a^{(0)}, a^{(1)}, ..., a^{(r)}].
+        Returns unscaled derivatives (ds_star^{(r)}, dvA_star^{(r)}, dvB_star^{(r)}, D^{(r+1)}).
+        Vanishes identically at any locked static equilibrium!
+        """
+        xp = self.xp
+        r = len(vA_der) - 1
+        assert r >= 1
+        # Scaled Taylor coefficients a_[m] = a^{(m)} / m! for m = 0 .. r
+        inv_f = [1.0 / math.factorial(m) for m in range(r + 1)]
+        bp = [sA_der[m] * inv_f[m] + self.ZA_d * (vA_der[m] * inv_f[m]) for m in range(r + 1)]
+        am = [sB_der[m] * inv_f[m] - self.ZB_d * (vB_der[m] * inv_f[m]) for m in range(r + 1)]
+        P0 = self.tau0_d + (self.ZB_d * bp[0] + self.ZA_d * am[0]) / self.ZAB_sum_d
+        Pr = (self.ZB_d * bp[r] + self.ZA_d * am[r]) / self.ZAB_sum_d
+        D_sc = [D_der[m] * inv_f[m] for m in range(r + 1)]
+
+        S0 = self._eval_strength(D_sc[0])
+        slide = xp.abs(P0) > S0
+        sgnP = xp.sign(P0)
+
+        if self.weakening_law == 'exp':
+            # E(t) = exp(-D(t)/Dc) satisfies E' = -(D'/Dc) E  =>  m E_[m] = -(1/Dc) sum_{j=1}^m j D_[j] E_[m-j]
+            E = [xp.exp(-D_sc[0] / self.Dc)]
+            for m in range(1, r + 1):
+                acc = xp.zeros_like(D_sc[0])
+                for j in range(1, m + 1):
+                    acc = acc + (j * D_sc[j]) * E[m - j]
+                E.append((-1.0 / (m * self.Dc)) * acc)
+            Sr = (self.mus_d - self.mud) * E[r]
+        else:
+            active_weak = (D_sc[0] >= 0.0) & (D_sc[0] < self.Dc)
+            Sr = xp.where(active_weak, -((self.mus_d - self.mud) / self.Dc) * D_sc[r], 0.0)
+
+        Tr = xp.where(slide, sgnP * Sr, Pr)
+        Vr = (Pr - Tr) / self.eta_fault_d
+        s_star_r = Tr  # tau0 is constant => (tau0)_[r] = 0 for r >= 1
+        vA_star_r = (bp[r] - s_star_r) / self.ZA_d
+        vB_star_r = (s_star_r - am[r]) / self.ZB_d
+
+        fact_r = float(math.factorial(r))
+        return fact_r * s_star_r, fact_r * vA_star_r, fact_r * vB_star_r, fact_r * Vr
+
+    def _interior_and_bc_flux(self, v_m, sn_m, v_p, sn_p):
+        """
+        Exact dual heterogeneous/bimaterial Riemann flux (Z^- != Z^+):
+          s_n* - s_n^- = [ Z^- (s_n^+ - s_n^-) + alpha_v Z^- Z^+ (v^+ - v^-) ] / (Z^- + Z^+)
+          v*   - v^-   = [ Z^+ (v^+ - v^-)     + alpha_s (s_n^+ - s_n^-)     ] / (Z^- + Z^+)
+        For alpha_s = 0 (WB): v* - v^- = 0 identically at rest for ANY [s_n] != 0 and Z^- != Z^+,
+        and exact semi-discrete face power is -(alpha_v Z^- Z^+ / (Z^- + Z^+)) [v]^2 <= 0!
+        """
+        xp = self.xp
+        dsn = (self.Zm_d * (sn_p - sn_m) + self.alpha_v * (self.Zm_d * self.Zp_d) * (v_p - v_m)) / self.Zsum_d
+        dv = (self.Zp_d * (v_p - v_m) + self.alpha_s * (sn_p - sn_m)) / self.Zsum_d
+
+        is_bnd = (self.ftype_d == 1)[..., None]
+        if self.bc == 'rigid':
+            dsn = xp.where(is_bnd, -self.Zm_d * v_m, dsn)
+            dv = xp.where(is_bnd, -v_m, dv)
+        else:
+            v_b = 0.5 * (v_m - sn_m / self.Zm_d)
+            sn_b = -self.Zm_d * v_b
+            dsn = xp.where(is_bnd, sn_b - sn_m, dsn)
+            dv = xp.where(is_bnd, v_b - v_m, dv)
+        return dv, dsn
 
     def Lfull(self, q, D=None):
         """
@@ -504,64 +634,37 @@ class TriDG2D:
         v_m, sx_m, sy_m = tr[0], tr[1], tr[2]
         sn_m = self.nx_d * sx_m + self.ny_d * sy_m
 
-        # Gather neighbor traces with reversed quadrature orientation [::-1]
         tr_p = tr[:, self.nbr_e_d, self.nbr_f_d, ::-1]
         v_p, sx_p, sy_p = tr_p[0], tr_p[1], tr_p[2]
-        # Note: sn_p is traction in direction of THIS element's outward normal (nx_d, ny_d)!
         sn_p = self.nx_d * sx_p + self.ny_d * sy_p
 
-        # 0. Regular interior faces:
-        dsn = 0.5 * (sn_p - sn_m) + 0.5 * self.alpha_v * self.Z * (v_p - v_m)
-        dv = 0.5 * (v_p - v_m) + 0.5 * (self.alpha_s / self.Z) * (sn_p - sn_m)
-
-        # 1. Outer boundary faces (ftype == 1):
-        is_bnd = (self.ftype_d == 1)[..., None]
-        if self.bc == 'rigid':
-            # v* = 0, s_n* = s_n^- - Z * v^-  ==> vanishes identically at v^- = 0 for ANY stress!
-            dsn = xp.where(is_bnd, -self.Z * v_m, dsn)
-            dv = xp.where(is_bnd, -v_m, dv)
-        else:
-            # Characteristic absorbing: v* + s_n*/Z = 0, v* - s_n*/Z = v^- - s_n^-/Z
-            v_b = 0.5 * (v_m - sn_m / self.Z)
-            sn_b = -self.Z * v_b
-            dsn = xp.where(is_bnd, sn_b - sn_m, dsn)
-            dv = xp.where(is_bnd, v_b - v_m, dv)
+        dv, dsn = self._interior_and_bc_flux(v_m, sn_m, v_p, sn_p)
 
         # 2 & 3. Fault faces (if present)
         V_fault = xp.zeros((self.n_fault, self.Qf), dtype=xp.float64)
         slide_mask = None
         if self.n_fault > 0 and D is not None:
-            # Remember: nF = (0, +1) points from B to A!
-            # On B (below, outward normal = +nF = (0, +1)): sn_m[B] = +sy_B, and Quadrature runs left -> right.
-            # On A (above, outward normal = -nF = (0, -1)): sn_m[A] = -sy_A, and Quadrature runs right -> left (reversed vs B!).
             eA, fA = self.fault_eA_d, self.fault_fA_d
             eB, fB = self.fault_eB_d, self.fault_fB_d
-            vB = v_m[eB, fB]               # (n_fault, Qf), left -> right
-            sB = sy_m[eB, fB]              # sy on B
-            vA = v_m[eA, fA, ::-1]         # aligned left -> right!
-            sA = sy_m[eA, fA, ::-1]        # sy on A, aligned left -> right!
+            vB = v_m[eB, fB]
+            sB = sy_m[eB, fB]
+            vA = v_m[eA, fA, ::-1]
+            sA = sy_m[eA, fA, ::-1]
 
             s_star, vA_star, vB_star, V_fault, _, slide_mask = self.friction_solve(vA, sA, vB, sB, D)
 
-            # Impose on B (outward normal = +nF = (0, +1) => s_n* = +s_star):
             dsn[eB, fB] = s_star - sn_m[eB, fB]
             dv[eB, fB] = vB_star - v_m[eB, fB]
-            # Impose on A (outward normal = -nF = (0, -1) => s_n* = -s_star, reverse back to A's orientation!):
             dsn[eA, fA] = (-s_star[:, ::-1]) - sn_m[eA, fA]
             dv[eA, fA] = vA_star[:, ::-1] - v_m[eA, fA]
 
         return r + self._lift_flux_diff(dv, dsn), V_fault, slide_mask
 
-    def Llin(self, dq, slide_mask=None):
+    def Llin(self, dq, slide_mask=None, fault_override=None):
         """
-        Homogeneous linearized spatial operator L_{WB,lin}(dq) for predictor stages k >= 2 in FC-WB-ADER:
-          - Volume operator Lloc(dq) (with eps = 0 in FC-WB-ADER)
-          - Interior face numerical flux (same alpha_v, alpha_s as self.flux)
-          - Homogeneous outer BC (v* = 0, ds_n* = -Z dv^- for rigid; absorbing for absorbing)
-          - Linearized fault condition at t^n stick/slip state:
-              * Locked point (~slide): welded / upwind continuity (ds* = 0.5*(dsA+dsB) + 0.5*Z*(dvA-dvB), dvA*=dvB*=0.5*(dvA+dvB)+0.5*(dsA-dsB)/Z)
-              * Sliding point (slide): constant-strength tangent ds* = 0 (dvA* = dvA + dsA/Z, dvB* = dvB - dsB/Z)
-            Notice L_{WB,lin}(0) == 0 identically AND dE/dt(dq) <= 0 on BOTH locked and sliding branches!
+        Homogeneous linearized spatial operator L_{WB,lin}(dq) for predictor stages k >= 2 in FC-WB-ADER.
+        When fault_override=(ds_star, dvA_star, dvB_star) is passed (Theorem 3 coupled Taylor-jet mode),
+        uses the exact coupled slip-weakening fault traction/velocity derivatives instead of frozen strength.
         """
         xp = self.xp
         r = self.Lloc(dq)
@@ -573,35 +676,27 @@ class TriDG2D:
         v_p, sx_p, sy_p = tr_p[0], tr_p[1], tr_p[2]
         sn_p = self.nx_d * sx_p + self.ny_d * sy_p
 
-        dsn = 0.5 * (sn_p - sn_m) + 0.5 * self.alpha_v * self.Z * (v_p - v_m)
-        dv = 0.5 * (v_p - v_m) + 0.5 * (self.alpha_s / self.Z) * (sn_p - sn_m)
-
-        is_bnd = (self.ftype_d == 1)[..., None]
-        if self.bc == 'rigid':
-            dsn = xp.where(is_bnd, -self.Z * v_m, dsn)
-            dv = xp.where(is_bnd, -v_m, dv)
-        else:
-            v_b = 0.5 * (v_m - sn_m / self.Z)
-            sn_b = -self.Z * v_b
-            dsn = xp.where(is_bnd, sn_b - sn_m, dsn)
-            dv = xp.where(is_bnd, v_b - v_m, dv)
+        dv, dsn = self._interior_and_bc_flux(v_m, sn_m, v_p, sn_p)
 
         if self.n_fault > 0:
             eA, fA = self.fault_eA_d, self.fault_fA_d
             eB, fB = self.fault_eB_d, self.fault_fB_d
-            vB = v_m[eB, fB]
-            sB = sy_m[eB, fB]
-            vA = v_m[eA, fA, ::-1]
-            sA = sy_m[eA, fA, ::-1]
-            bp = sA + self.Z * vA
-            am = sB - self.Z * vB
-            # Locked welded tangent: ds* = 0.5*(bp + am); Sliding tangent: ds* = 0
-            if slide_mask is None:
-                ds_star = 0.5 * (bp + am)
+            if fault_override is not None:
+                ds_star, dvA_star, dvB_star = fault_override
             else:
-                ds_star = xp.where(slide_mask, 0.0, 0.5 * (bp + am))
-            dvA_star = (bp - ds_star) / self.Z
-            dvB_star = (ds_star - am) / self.Z
+                vB = v_m[eB, fB]
+                sB = sy_m[eB, fB]
+                vA = v_m[eA, fA, ::-1]
+                sA = sy_m[eA, fA, ::-1]
+                bp = sA + self.ZA_d * vA
+                am = sB - self.ZB_d * vB
+                ds_locked = (self.ZB_d * bp + self.ZA_d * am) / self.ZAB_sum_d
+                if slide_mask is None:
+                    ds_star = ds_locked
+                else:
+                    ds_star = xp.where(slide_mask, 0.0, ds_locked)
+                dvA_star = (bp - ds_star) / self.ZA_d
+                dvB_star = (ds_star - am) / self.ZB_d
 
             dsn[eB, fB] = ds_star - sn_m[eB, fB]
             dv[eB, fB] = dvB_star - v_m[eB, fB]
@@ -610,10 +705,112 @@ class TriDG2D:
 
         return r + self._lift_flux_diff(dv, dsn)
 
+    def _fault_traces_from_q(self, q_arr):
+        """Extract aligned left->right fault traces (vA, sA, vB, sB) of shape (n_fault, Qf)."""
+        xp = self.xp
+        eA, fA = self.fault_eA_d, self.fault_fA_d
+        eB, fB = self.fault_eB_d, self.fault_fB_d
+        tr_A = xp.empty((3, self.n_fault, self.Qf), dtype=xp.float64)
+        tr_B = xp.empty((3, self.n_fault, self.Qf), dtype=xp.float64)
+        for idx_f in range(3):
+            mA = (fA == idx_f)
+            if xp.any(mA):
+                tr_A[:, mA, :] = q_arr[:, eA[mA], :] @ self.Phi_fT_d[idx_f]
+            mB = (fB == idx_f)
+            if xp.any(mB):
+                tr_B[:, mB, :] = q_arr[:, eB[mB], :] @ self.Phi_fT_d[idx_f]
+        return tr_A[0, :, ::-1], tr_A[2, :, ::-1], tr_B[0], tr_B[2]
+
+    def _fault_corrector_quadrature(self, d_list, D_base, D_der, dt_step, c_pred, fault_mode):
+        """
+        Compute Gauss-Legendre space-time fault corrector impulse (S_imp, VA_imp, VB_imp) and slip increment dD.
+          - 'frozen_fwd' : explicit forward cumulative sum D_j = D^n + dt sum_{m<j} w_m V_m (existing default)
+          - 'frozen_gl'  : Q_t-point Gauss-Legendre collocation Picard solver with A^{GL}
+          - 'coupled_gl' : Theorem 3 Gauss-Legendre collocation Picard solver initialized from coupled Taylor jet D~(tau_j)
+        Preserves exact bitwise D_base whenever all V_j == 0.0!
+        """
+        xp = self.xp
+        Qt = self.N + 1
+        K_pred = len(c_pred)
+        tau_pts = dt_step * self.gl_tau_u
+        wt_pts = self.gl_w_u
+
+        vA_dk, sA_dk, vB_dk, sB_dk = [], [], [], []
+        for k in range(K_pred + 1):
+            vAk, sAk, vBk, sBk = self._fault_traces_from_q(d_list[k])
+            vA_dk.append(vAk); sA_dk.append(sAk)
+            vB_dk.append(vBk); sB_dk.append(sBk)
+
+        # Precompute predicted traces at all Q_t Gauss-Legendre time nodes
+        vA_g = [None] * Qt
+        sA_g = [None] * Qt
+        vB_g = [None] * Qt
+        sB_g = [None] * Qt
+        for j in range(Qt):
+            tj = float(tau_pts[j])
+            vAj, sAj = vA_dk[0].copy(), sA_dk[0].copy()
+            vBj, sBj = vB_dk[0].copy(), sB_dk[0].copy()
+            for k in range(1, K_pred + 1):
+                ck_t = c_pred[k - 1] * (tj ** k)
+                vAj = vAj + ck_t * vA_dk[k]
+                sAj = sAj + ck_t * sA_dk[k]
+                vBj = vBj + ck_t * vB_dk[k]
+                sBj = sBj + ck_t * sB_dk[k]
+            vA_g[j], sA_g[j], vB_g[j], sB_g[j] = vAj, sAj, vBj, sBj
+
+        S_imp = xp.zeros((self.n_fault, self.Qf), dtype=xp.float64)
+        VA_imp = xp.zeros((self.n_fault, self.Qf), dtype=xp.float64)
+        VB_imp = xp.zeros((self.n_fault, self.Qf), dtype=xp.float64)
+        dD = xp.zeros_like(D_base)
+
+        if fault_mode == 'frozen_fwd':
+            Dj = D_base.copy()
+            for j in range(Qt):
+                wj = float(wt_pts[j])
+                s_st, vA_st, vB_st, Vj, _, _ = self.friction_solve(vA_g[j], sA_g[j], vB_g[j], sB_g[j], Dj)
+                S_imp = S_imp + (dt_step * wj) * s_st
+                VA_imp = VA_imp + (dt_step * wj) * vA_st
+                VB_imp = VB_imp + (dt_step * wj) * vB_st
+                dD = dD + wj * Vj
+                Dj = D_base + dt_step * dD
+            return S_imp, VA_imp, VB_imp, dD
+
+        # Gauss-Legendre spectral collocation Picard fixed point: D_j = D^n + dt * sum_m A^{GL}_{j,m} V(q~(tau_m), D_m)
+        D_g = xp.empty((Qt, self.n_fault, self.Qf), dtype=xp.float64)
+        if fault_mode == 'coupled_gl' and D_der is not None and len(D_der) >= 2:
+            for j in range(Qt):
+                tj = float(tau_pts[j])
+                Dj_init = D_base.copy()
+                for k in range(1, min(len(D_der), K_pred + 1)):
+                    Dj_init = Dj_init + (c_pred[k - 1] * (tj ** k)) * D_der[k]
+                D_g[j] = Dj_init
+        else:
+            for j in range(Qt):
+                D_g[j] = D_base
+
+        V_g = xp.empty((Qt, self.n_fault, self.Qf), dtype=xp.float64)
+        J_pic = self.N + 2
+        for _ in range(J_pic):
+            for j in range(Qt):
+                _, _, _, V_g[j], _, _ = self.friction_solve(vA_g[j], sA_g[j], vB_g[j], sB_g[j], D_g[j])
+            if not bool(xp.any(V_g != 0.0)):
+                D_g[:] = D_base[None, :, :]
+                break
+            D_g = D_base[None, :, :] + dt_step * xp.tensordot(self.gl_A_d, V_g, axes=(1, 0))
+
+        for j in range(Qt):
+            wj = float(wt_pts[j])
+            s_st, vA_st, vB_st, Vj, _, _ = self.friction_solve(vA_g[j], sA_g[j], vB_g[j], sB_g[j], D_g[j])
+            S_imp = S_imp + (dt_step * wj) * s_st
+            VA_imp = VA_imp + (dt_step * wj) * vA_st
+            VB_imp = VB_imp + (dt_step * wj) * vB_st
+            dD = dD + wj * Vj
+        return S_imp, VA_imp, VB_imp, dD
+
     # ------------------------------------------------------------------------
     # Global Time Stepping (GTS): RK4, local_ck, lagged, fc_ader
     # ------------------------------------------------------------------------
-    def step_gts(self, q, D, dt, pred='fc_ader', weight_variant='optimal'):
+    def step_gts(self, q, D, dt, pred='fc_ader', weight_variant='optimal', fault_mode='frozen_fwd'):
         xp = self.xp
         if pred == 'rk4':
             k1, V1, _ = self.Lfull(q, D)
@@ -628,7 +825,8 @@ class TriDG2D:
             c_pred = [1.0 / math.factorial(k) for k in range(1, self.N + 1)]
         K_pred = len(c_pred)
 
-        # 1. Predictor stages d[0..K_pred]
+        # 1. Predictor stages d[0..K_pred] (and D_der[0..K_pred] for coupled_gl)
+        D_der = None
         if pred == 'local_ck':
             d = [q]
             for _ in range(1, K_pred + 1):
@@ -639,16 +837,29 @@ class TriDG2D:
             for _ in range(2, K_pred + 1):
                 d.append(self.Lloc(d[-1]))
         elif pred == 'fc_ader':
-            r1, _, slide_mask = self.Lfull(q, D)
+            r1, V1, slide_mask = self.Lfull(q, D)
             d = [q, r1]
-            for _ in range(2, K_pred + 1):
-                d.append(self.Llin(d[-1], slide_mask=slide_mask))
+            if fault_mode == 'coupled_gl' and self.n_fault > 0 and D is not None:
+                D_der = [D, V1]
+                vA0, sA0, vB0, sB0 = self._fault_traces_from_q(q)
+                vA1, sA1, vB1, sB1 = self._fault_traces_from_q(r1)
+                vA_der, sA_der, vB_der, sB_der = [vA0, vA1], [sA0, sA1], [vB0, vB1], [sB0, sB1]
+                for k in range(2, K_pred + 1):
+                    ds_k, dvA_k, dvB_k, dD_k = self.fault_jet_eval(vA_der, sA_der, vB_der, sB_der, D_der)
+                    rk = self.Llin(d[-1], fault_override=(ds_k, dvA_k, dvB_k))
+                    d.append(rk)
+                    D_der.append(dD_k)
+                    if k < K_pred:
+                        vAk, sAk, vBk, sBk = self._fault_traces_from_q(rk)
+                        vA_der.append(vAk); sA_der.append(sAk)
+                        vB_der.append(vBk); sB_der.append(sBk)
+            else:
+                for _ in range(2, K_pred + 1):
+                    d.append(self.Llin(d[-1], slide_mask=slide_mask))
         else:
             raise ValueError(f"Unknown predictor '{pred}'")
 
         # 2. Exact SeisSol-style Corrector:
-        #    Time-integrate bulk DOFs I_dofs = int_0^{dt} q_tilde(tau) dtau analytically ONCE,
-        #    and evaluate Qt = N + 1 Gauss-Legendre time points ONLY on nonlinear fault faces!
         I_dofs = dt * d[0]
         for k in range(1, K_pred + 1):
             I_dofs = I_dofs + (c_pred[k - 1] / (k + 1)) * (dt ** (k + 1)) * d[k]
@@ -661,78 +872,26 @@ class TriDG2D:
         v_p, sx_p, sy_p = tr_p[0], tr_p[1], tr_p[2]
         sn_p = self.nx_d * sx_p + self.ny_d * sy_p
 
-        dsn = 0.5 * (sn_p - sn_m) + 0.5 * self.alpha_v * self.Z * (v_p - v_m)
-        dv = 0.5 * (v_p - v_m) + 0.5 * (self.alpha_s / self.Z) * (sn_p - sn_m)
+        dv, dsn = self._interior_and_bc_flux(v_m, sn_m, v_p, sn_p)
 
-        is_bnd = (self.ftype_d == 1)[..., None]
-        if self.bc == 'rigid':
-            dsn = xp.where(is_bnd, -self.Z * v_m, dsn)
-            dv = xp.where(is_bnd, -v_m, dv)
-        else:
-            v_b = 0.5 * (v_m - sn_m / self.Z)
-            sn_b = -self.Z * v_b
-            dsn = xp.where(is_bnd, sn_b - sn_m, dsn)
-            dv = xp.where(is_bnd, v_b - v_m, dv)
-
-        dD = xp.zeros_like(D)
+        dD = xp.zeros_like(D) if D is not None else None
         if self.n_fault > 0 and D is not None:
-            Qt = self.N + 1
-            xi_t, w_t = np.polynomial.legendre.leggauss(Qt)
-            tau = 0.5 * dt * (1.0 + xi_t)
-            wt = 0.5 * w_t
             eA, fA = self.fault_eA_d, self.fault_fA_d
             eB, fB = self.fault_eB_d, self.fault_fB_d
-
-            # Pre-project d[0..K_pred] onto fault traces (n_fault, Qf) ONLY!
-            vB_dk, sB_dk, vA_dk, sA_dk = [], [], [], []
-            for k in range(K_pred + 1):
-                tr_k_A = xp.empty((3, self.n_fault, self.Qf), dtype=xp.float64)
-                tr_k_B = xp.empty((3, self.n_fault, self.Qf), dtype=xp.float64)
-                for idx_f in range(3):
-                    mA = (fA == idx_f)
-                    if xp.any(mA):
-                        tr_k_A[:, mA, :] = d[k][:, eA[mA], :] @ self.Phi_fT_d[idx_f]
-                    mB = (fB == idx_f)
-                    if xp.any(mB):
-                        tr_k_B[:, mB, :] = d[k][:, eB[mB], :] @ self.Phi_fT_d[idx_f]
-                vB_dk.append(tr_k_B[0])
-                sB_dk.append(tr_k_B[2])
-                vA_dk.append(tr_k_A[0, :, ::-1])
-                sA_dk.append(tr_k_A[2, :, ::-1])
-
-            S_imp = xp.zeros((self.n_fault, self.Qf), dtype=xp.float64)
-            VA_imp = xp.zeros((self.n_fault, self.Qf), dtype=xp.float64)
-            VB_imp = xp.zeros((self.n_fault, self.Qf), dtype=xp.float64)
-            Dj = D.copy()
-            for j in range(Qt):
-                tj = float(tau[j])
-                wj = float(wt[j])
-                vBj, sBj = vB_dk[0].copy(), sB_dk[0].copy()
-                vAj, sAj = vA_dk[0].copy(), sA_dk[0].copy()
-                for k in range(1, K_pred + 1):
-                    ck_t = c_pred[k - 1] * (tj ** k)
-                    vBj = vBj + ck_t * vB_dk[k]
-                    sBj = sBj + ck_t * sB_dk[k]
-                    vAj = vAj + ck_t * vA_dk[k]
-                    sAj = sAj + ck_t * sA_dk[k]
-                s_st, vA_st, vB_st, Vj, _, _ = self.friction_solve(vAj, sAj, vBj, sBj, Dj)
-                S_imp = S_imp + (dt * wj) * s_st
-                VA_imp = VA_imp + (dt * wj) * vA_st
-                VB_imp = VB_imp + (dt * wj) * vB_st
-                dD = dD + wj * Vj
-                Dj = D + dt * dD
-
+            S_imp, VA_imp, VB_imp, dD = self._fault_corrector_quadrature(
+                d, D, D_der, dt, c_pred, fault_mode)
             dsn[eB, fB] = S_imp - sn_m[eB, fB]
             dv[eB, fB] = VB_imp - v_m[eB, fB]
             dsn[eA, fA] = (-S_imp[:, ::-1]) - sn_m[eA, fA]
             dv[eA, fA] = VA_imp[:, ::-1] - v_m[eA, fA]
 
-        return q + r_int + self._lift_flux_diff(dv, dsn), D + dt * dD
+        D_new = (D + dt * dD) if (D is not None and bool(xp.any(dD != 0.0))) else (D.copy() if D is not None else None)
+        return q + r_int + self._lift_flux_diff(dv, dsn), D_new
 
     # ------------------------------------------------------------------------
     # Exact Conservative Multi-Rate Flux-Buffer LTS (1 : 2 : 4 : ... : 2^L)
     # ------------------------------------------------------------------------
-    def step_lts_macro(self, q, D, dt0, pred='fc_ader', weight_variant='optimal'):
+    def step_lts_macro(self, q, D, dt0, pred='fc_ader', weight_variant='optimal', fault_mode='frozen_fwd'):
         """
         Advance ALL clusters ell = 0 .. max_level across one synchronized macrostep DT_macro = 2^{max_level} * dt0!
         Uses SeisSol-style conservative flux buffers + exact high-order coarse predictor derivative evaluation
@@ -740,7 +899,7 @@ class TriDG2D:
         When max_level == 0, reduces bitwise/algebraically to step_gts.
         """
         if self.max_level == 0:
-            return self.step_gts(q, D, dt0, pred=pred, weight_variant=weight_variant)
+            return self.step_gts(q, D, dt0, pred=pred, weight_variant=weight_variant, fault_mode=fault_mode)
 
         xp = self.xp
         if pred == 'fc_ader':
@@ -749,23 +908,16 @@ class TriDG2D:
             c_pred = [1.0 / math.factorial(k) for k in range(1, self.N + 1)]
         K_pred = len(c_pred)
         c_full = [1.0] + list(c_pred)
-        Qt = self.N + 1
-        xi_t, w_t = np.polynomial.legendre.leggauss(Qt)
 
         # Working state across levels
         q_work = q.copy()
         D_work = D.copy()
-        # Store each level's current predictor expansion: anchor time t_anchor[ell] and d_store[ell][0..K_pred]
         t_anchor = [0.0 for _ in range(self.max_level + 1)]
         d_store = [None for _ in range(self.max_level + 1)]
-        # Flux buffers accumulating fine-to-coarse face contributions for each level ell
+        D_store_0 = [None]
         flux_buf = [xp.zeros_like(q) for _ in range(self.max_level + 1)]
 
         def eval_coarse_deriv_on_cells(r_order, t_now, min_level):
-            """
-            Assemble a global array holding d^{r_order}/dtau^{r_order} q_tilde_c(t_now - t_anchor[c])
-            for all coarser cells with level >= min_level.
-            """
             out = xp.zeros_like(q_work)
             for c_lvl in range(min_level, self.max_level + 1):
                 cells_c = self.level_cells_d[c_lvl]
@@ -781,21 +933,16 @@ class TriDG2D:
             return out
 
         def compute_predictor_up_to_level(top_lvl, t_now):
-            """
-            At time t_now, ALL clusters 0 .. top_lvl are synchronized at q_work!
-            Compute d[0..K_pred] simultaneously for all cells in levels <= top_lvl,
-            reading coarser neighbors (level > top_lvl) from their active Taylor polynomials at t_now!
-            """
             act_cells = self.leq_cells_d[top_lvl]
             d_list = [xp.zeros_like(q_work) for _ in range(K_pred + 1)]
             d_list[0][:, act_cells, :] = q_work[:, act_cells, :]
+            D_der_loc = None
 
             if pred == 'local_ck':
                 for k in range(1, K_pred + 1):
                     loc_k = self.Lloc(d_list[k - 1])
                     d_list[k][:, act_cells, :] = loc_k[:, act_cells, :]
             elif pred == 'lagged':
-                # Stage 1 uses full nonlinear residual with coarser cells evaluated at t_now
                 q_inp = eval_coarse_deriv_on_cells(0, t_now, top_lvl + 1)
                 q_inp[:, act_cells, :] = q_work[:, act_cells, :]
                 r1, _, _ = self.Lfull(q_inp, D_work)
@@ -806,19 +953,37 @@ class TriDG2D:
             elif pred == 'fc_ader':
                 q_inp = eval_coarse_deriv_on_cells(0, t_now, top_lvl + 1)
                 q_inp[:, act_cells, :] = q_work[:, act_cells, :]
-                r1, _, slide_mask = self.Lfull(q_inp, D_work)
+                r1, V1, slide_mask = self.Lfull(q_inp, D_work)
                 d_list[1][:, act_cells, :] = r1[:, act_cells, :]
-                for k in range(2, K_pred + 1):
-                    dq_inp = eval_coarse_deriv_on_cells(k - 1, t_now, top_lvl + 1)
-                    dq_inp[:, act_cells, :] = d_list[k - 1][:, act_cells, :]
-                    rk = self.Llin(dq_inp, slide_mask=slide_mask)
-                    d_list[k][:, act_cells, :] = rk[:, act_cells, :]
+                if fault_mode == 'coupled_gl' and self.n_fault > 0:
+                    D_der_loc = [D_work.copy(), V1]
+                    vA0, sA0, vB0, sB0 = self._fault_traces_from_q(q_inp)
+                    vA1, sA1, vB1, sB1 = self._fault_traces_from_q(d_list[1])
+                    vA_der, sA_der, vB_der, sB_der = [vA0, vA1], [sA0, sA1], [vB0, vB1], [sB0, sB1]
+                    for k in range(2, K_pred + 1):
+                        dq_inp = eval_coarse_deriv_on_cells(k - 1, t_now, top_lvl + 1)
+                        dq_inp[:, act_cells, :] = d_list[k - 1][:, act_cells, :]
+                        ds_k, dvA_k, dvB_k, dD_k = self.fault_jet_eval(vA_der, sA_der, vB_der, sB_der, D_der_loc)
+                        rk = self.Llin(dq_inp, fault_override=(ds_k, dvA_k, dvB_k))
+                        d_list[k][:, act_cells, :] = rk[:, act_cells, :]
+                        D_der_loc.append(dD_k)
+                        if k < K_pred:
+                            vAk, sAk, vBk, sBk = self._fault_traces_from_q(d_list[k])
+                            vA_der.append(vAk); sA_der.append(sAk)
+                            vB_der.append(vBk); sB_der.append(sBk)
+                else:
+                    for k in range(2, K_pred + 1):
+                        dq_inp = eval_coarse_deriv_on_cells(k - 1, t_now, top_lvl + 1)
+                        dq_inp[:, act_cells, :] = d_list[k - 1][:, act_cells, :]
+                        rk = self.Llin(dq_inp, slide_mask=slide_mask)
+                        d_list[k][:, act_cells, :] = rk[:, act_cells, :]
             else:
                 raise ValueError(f"Unknown predictor '{pred}'")
 
             for ell in range(top_lvl + 1):
                 t_anchor[ell] = t_now
                 d_store[ell] = d_list
+            D_store_0[0] = D_der_loc
 
         def eval_time_integrated_on_interval(ell, t_a, t_b):
             tau_a = t_a - t_anchor[ell]
@@ -840,11 +1005,9 @@ class TriDG2D:
             flux_buf[ell].fill(0.0)
 
             if ell > 0:
-                # 1. Subcycle finer level (ell - 1) twice: first substep ALREADY has its predictor from compute_predictor_up_to_level(ell)!
                 advance_level(ell - 1, t_start, need_predict=False)
                 advance_level(ell - 1, t_start + 0.5 * dt_ell, need_predict=True)
 
-            # 2. Exact SeisSol-style time-integrated DOFs I_t on [t_start, t_start + dt_ell] for levels ell and ell+1:
             t_end = t_start + dt_ell
             I_t = xp.zeros_like(q_work)
             for c_lvl in range(ell, min(ell + 1, self.max_level) + 1):
@@ -863,69 +1026,19 @@ class TriDG2D:
             v_p, sx_p, sy_p = tr_p[0], tr_p[1], tr_p[2]
             sn_p = self.nx_d * sx_p + self.ny_d * sy_p
 
-            dsn = 0.5 * (sn_p - sn_m) + 0.5 * self.alpha_v * self.Z * (v_p - v_m)
-            dv = 0.5 * (v_p - v_m) + 0.5 * (self.alpha_s / self.Z) * (sn_p - sn_m)
-
-            is_bnd = (self.ftype_d == 1)[..., None]
-            if self.bc == 'rigid':
-                dsn = xp.where(is_bnd, -self.Z * v_m, dsn)
-                dv = xp.where(is_bnd, -v_m, dv)
-            else:
-                v_b = 0.5 * (v_m - sn_m / self.Z)
-                sn_b = -self.Z * v_b
-                dsn = xp.where(is_bnd, sn_b - sn_m, dsn)
-                dv = xp.where(is_bnd, v_b - v_m, dv)
+            dv, dsn = self._interior_and_bc_flux(v_m, sn_m, v_p, sn_p)
 
             if ell == 0 and self.n_fault > 0:
                 eA, fA = self.fault_eA_d, self.fault_fA_d
                 eB, fB = self.fault_eB_d, self.fault_fB_d
-                dc0 = d_store[0]
-                vB_dk, sB_dk, vA_dk, sA_dk = [], [], [], []
-                for k in range(K_pred + 1):
-                    tr_k_A = xp.empty((3, self.n_fault, self.Qf), dtype=xp.float64)
-                    tr_k_B = xp.empty((3, self.n_fault, self.Qf), dtype=xp.float64)
-                    for idx_f in range(3):
-                        mA = (fA == idx_f)
-                        if xp.any(mA):
-                            tr_k_A[:, mA, :] = dc0[k][:, eA[mA], :] @ self.Phi_fT_d[idx_f]
-                        mB = (fB == idx_f)
-                        if xp.any(mB):
-                            tr_k_B[:, mB, :] = dc0[k][:, eB[mB], :] @ self.Phi_fT_d[idx_f]
-                    vB_dk.append(tr_k_B[0])
-                    sB_dk.append(tr_k_B[2])
-                    vA_dk.append(tr_k_A[0, :, ::-1])
-                    sA_dk.append(tr_k_A[2, :, ::-1])
-
-                tau_pts = 0.5 * dt_ell * (1.0 + xi_t)  # Note: t_anchor[0] == t_start!
-                wt_pts = 0.5 * w_t
-                S_imp = xp.zeros((self.n_fault, self.Qf), dtype=xp.float64)
-                VA_imp = xp.zeros((self.n_fault, self.Qf), dtype=xp.float64)
-                VB_imp = xp.zeros((self.n_fault, self.Qf), dtype=xp.float64)
-                Dj = D_work.copy()
-                dD = xp.zeros_like(D_work)
-                for j in range(Qt):
-                    tj = float(tau_pts[j])
-                    wj = float(wt_pts[j])
-                    vBj, sBj = vB_dk[0].copy(), sB_dk[0].copy()
-                    vAj, sAj = vA_dk[0].copy(), sA_dk[0].copy()
-                    for k in range(1, K_pred + 1):
-                        ck_t = c_pred[k - 1] * (tj ** k)
-                        vBj = vBj + ck_t * vB_dk[k]
-                        sBj = sBj + ck_t * sB_dk[k]
-                        vAj = vAj + ck_t * vA_dk[k]
-                        sAj = sAj + ck_t * sA_dk[k]
-                    s_st, vA_st, vB_st, Vj, _, _ = self.friction_solve(vAj, sAj, vBj, sBj, Dj)
-                    S_imp = S_imp + (dt_ell * wj) * s_st
-                    VA_imp = VA_imp + (dt_ell * wj) * vA_st
-                    VB_imp = VB_imp + (dt_ell * wj) * vB_st
-                    dD = dD + wj * Vj
-                    Dj = D_work + dt_ell * dD
-
+                S_imp, VA_imp, VB_imp, dD = self._fault_corrector_quadrature(
+                    d_store[0], D_work, D_store_0[0], dt_ell, c_pred, fault_mode)
                 dsn[eB, fB] = S_imp - sn_m[eB, fB]
                 dv[eB, fB] = VB_imp - v_m[eB, fB]
                 dsn[eA, fA] = (-S_imp[:, ::-1]) - sn_m[eA, fA]
                 dv[eA, fA] = VA_imp[:, ::-1] - v_m[eA, fA]
-                D_work[:] = D_work + dt_ell * dD
+                if bool(xp.any(dD != 0.0)):
+                    D_work[:] = D_work + dt_ell * dD
 
             nbr_lvl = self.levels_d[self.nbr_e_d]
             own_mask = ((self.levels_d[:, None] == ell) & ((self.ftype_d == 1) | (nbr_lvl >= ell)))[..., None]

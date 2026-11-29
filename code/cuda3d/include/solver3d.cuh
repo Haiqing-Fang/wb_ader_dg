@@ -33,9 +33,14 @@ struct CoeffPack {
     double w[MAX_K_PRED + 1];
 };
 
+struct MatPack {
+    double a[MAX_K_PRED + 1][MAX_K_PRED + 1];
+};
+
 struct SolverConfig {
     std::string flux_mode = "wb";      // "upwind" or "wb"
     std::string pred_mode = "fc_ader"; // "local_ck", "lagged", "fc_ader"
+    std::string fault_mode = "frozen_fwd"; // "frozen_fwd", "frozen_gl", or "coupled_gl" (Theorem 3)
     std::string ts_mode = "lts";       // "gts" or "lts"
     int max_lts_levels = 2;            // 1=GTS, 2=2:1 LTS, 3=4:1 LTS, 4=8:1 LTS
     double cfl = 0.45;
@@ -71,6 +76,7 @@ public:
     double dt0; // finest cluster time step
     std::vector<double> c_pred;      // size K_pred + 1
     std::vector<double> gl_tau, gl_w; // size Q_t on [0, 1]
+    MatPack gl_A{};                  // Q_t x Q_t Gauss-Legendre collocation integration matrix A^{GL} on [0, 1]
     std::vector<int> cf_level_end;   // cf_level_end[lv] = end index in d_cf_buf for coarse level <= lv
 
     // Device basis matrices
@@ -123,6 +129,7 @@ public:
 
     double *d_fault_flux_m = nullptr;// [F_fault * Nfp * 9]
     double *d_fault_flux_p = nullptr;// [F_fault * Nfp * 9]
+    double *d_fault_Dstage[MAX_K_PRED + 1] = {nullptr}; // [F_fault * Nfp] slip Taylor jet D^(0..K_pred) for Theorem 3
 
     // Reduction scratch on GPU
     double *d_reduce_buf = nullptr;

@@ -1,0 +1,37 @@
+{
+  "benchmark": "3D_SCEC_TPV5_30s_h500_GTS010_reference_comparison",
+  "num_active_fault_nodes": 41837,
+  "mu_Pa": 32038123000.0,
+  "wall_clock_gts_cfl010_s": 3010.867426613,
+  "wall_clock_fc_lts_cfl038_s": 429.404172369,
+  "wall_clock_upwind_lts_cfl038_s": 323.283448994,
+  "measured_30s_speedup_fc_vs_gts010": 7.011733048615258,
+  "rms_slip_ref_m": 3.668672239330208,
+  "fc_vs_gts010": {
+    "rms_diff_m": 8.158004604183091e-05,
+    "rel_l2_diff": 2.2236940429632123e-05,
+    "area_weighted_rel_l2_diff": 2.219680965014968e-05,
+    "max_abs_diff_m": 0.000368301776613178,
+    "M0_Nm": 4.921126350040368e+19,
+    "M0_rel_diff": 1.6256728645179666e-05,
+    "potency_total_m3": 1536022054.1135845,
+    "potency_late_20_30s_m3": 0.0
+  },
+  "gts010_ref": {
+    "M0_Nm": 4.921206352756652e+19,
+    "potency_total_m3": 1536047025.2132597,
+    "potency_late_20_30s_m3": 0.0
+  },
+  "upwind_vs_gts010": {
+    "rms_diff_m": 0.6549090998808975,
+    "rel_l2_diff": 0.1785139301515975,
+    "area_weighted_rel_l2_diff": 0.12607928503932825,
+    "max_abs_diff_m": 9.009706499282316,
+    "M0_Nm": 5.1281195421573366e+19,
+    "M0_rel_diff": 0.04204521708072268,
+    "M0_inflation_pct": 4.204521708072268,
+    "potency_total_m3": 1600630455.8345494,
+    "potency_late_20_30s_m3": 93124.42236459102
+  },
+  "accuracy_ratio_upwind_over_fc": 8027.809883131065
+}

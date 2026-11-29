@@ -285,4 +285,27 @@ Measured directly on **1× NVIDIA A100-SXM4-80GB GPU** vs **Dual-Socket 48-Core 
 | `h500` O5 ($N=4$, `36.6M` DOFs, $R_{\text{th}}=3.02\times$) | `2.36 GB` | `1.91 GDOF/s` | **`2.23×`** | **`4.98×`** / **`6.22×`** | **`8.25×`** (`230×`) | **`41.1×`** |
 | `h500` O6 ($N=5$, `58.5M` DOFs, $R_{\text{th}}=3.02\times$) | `4.17 GB` | `1.34 GDOF/s` | **`2.60×`** | **`5.07×`** / **`6.34×`** | **`8.77×`** (`218×`) | **`44.5×`** |
 | `h300` O4 ($N=3$, `54.0M` DOFs, $R_{\text{th}}=2.32\times$) | `2.74 GB` | `2.74 GDOF/s` | **`1.62×`** | **`4.56×`** / **`5.69×`** | — | — |
-| `h300` O5 ($N=4$, `94.6M` DOFs, $R_{\text{th}}=2.32\times$) | `6.08 GB` | `1.51 GDOF/s` | **`1.74×`** | **`4.12×`** / **`5.15×`** | — | — |
+| `h300` O5 ($N=4$, `94.6M` DOFs, $R_{\text{th}}=2.32\times$) | `6.08 GiB` | `1.51 GDOF/s` | **`1.74×`** | **`4.12×`** / **`5.15×`** | — | — |
+
+---
+
+## 8. Theorem 3 (`coupled_gl`), Dual Bimaterial WB ($Z^- \neq Z^+$), and Full 30 s 3D TPV5 Reference Comparison (`v1.1-preprint`)
+
+### 8.1 Dual Heterogeneous / Bimaterial WB Flux & Exact Energy Identity
+On an interior face separating materials with impedances $Z^- \neq Z^+$, the exact dual Riemann flux
+$$
+s_n^* = \frac{Z^+ s_n^- + Z^- s_n^+ + \alpha_v Z^- Z^+ [v]}{Z^- + Z^+}, \qquad
+v^* = \frac{Z^- v^- + Z^+ v^+ + \alpha_\sigma [s_n]}{Z^- + Z^+}
+$$
+satisfies exact semi-discrete interface dissipation $\dot{E}_{\mathrm{face}} = -\alpha_v \frac{Z^- Z^+}{Z^- + Z^+}[v]^2 - \alpha_\sigma \frac{[s_n]^2}{Z^- + Z^+} \le 0$. Setting $\alpha_v = 1, \alpha_\sigma = 0$ eliminates stress-jump lift identically at rest ($v^\pm = 0 \implies v^* - v^\pm = 0$) across arbitrary material contrasts $Z^- \neq Z^+$ and discontinuous stresses $[s_n] \neq 0$. Verified in `code/theory_2d/results/g5_coupled_gl_and_bimaterial.json` ($Z^+/Z^- = 2.5$ across fault and oblique interior faces): semi-discrete energy identity relative error `0.00e+00` ($N=3, 5$), 1-step 1:2:4 LTS equilibrium drift `1.37e-15`–`1.54e-15`, and exact `0.000000e+00` barrier slip across GTS, 2:1, and 1:2:4 LTS.
+
+### 8.2 Theorem 3: Active Nonlinear Slip-Weakening Orders 4–6 (`coupled_gl`)
+Pairing node-local Cauchy-product univariate Taylor-jet fault prediction (propagating $(q^{(0..r)}, D^{(0..r)}) \mapsto (T^{*(r)}, V^{(r)})$ through variable $\sigma_n(t)$, rotating 3D rake $\bm{e}(t)$, and linear or smooth exponential $S(D)$) with the $Q_t = N+1$ Gauss–Legendre spectral integration matrix $A_{jm}^{\mathrm{GL}} = \int_0^{\hat{\tau}_j} \ell_m(s)\,ds$ Picard collocation corrector restores full $(N+1)$-th temporal order on active weakening faults while leaving Theorems 1 and 2 invariant:
+- **2D Unstructured Triangles (`g5_coupled_gl_and_bimaterial.json`)**: `frozen_fwd` (`0.95–0.99`) and `frozen_gl` (`2.01–2.02`) vs. **`coupled_gl` = `4.07–4.08` ($N=3$), `5.13–5.14` ($N=4$), `6.19–6.24` ($N=5$)** across GTS linear, 2:1 LTS linear, and 2:1 LTS smooth exponential weakening (up to `3.04e8×` lower error).
+- **3D NVIDIA A100 CUDA Tetrahedra (`test5_coupled_gl_3d.json`, variable $\sigma_n(t)$ + rotating 3D rake $\bm{e}(t)$)**: `frozen_fwd` (`1.00–1.01`) and `frozen_gl` (`2.00–2.01`) vs. **`coupled_gl` = `4.03` ($N=3$), `5.05–5.06` ($N=4$), `6.11–6.14` ($N=5$, down to `5.02e-14` in 2:1 LTS — `2.09e9×` more accurate!)**.
+
+### 8.3 Full 30 s 3D SCEC TPV5 Validation against Completed `GTS CFL=0.10` Reference (`tpv5_3d_gts010_comparison_summary.json`)
+Comparing 5-cluster `FC-WB-ADER-LTS` (`429.40 s` = `7.16 min`) directly against the completed full-30 s `wb + local_ck` GTS `CFL = 0.10` reference (`3,010.87 s` = `50.18 min`, `269,144` global steps) across all `41,837` active fault nodes (`544.50 km²` split fault):
+- **Measured 30 s wall-clock speedup**: **`7.012×`** (`3,010.87 s` $\to$ `429.40 s`).
+- **Pointwise final-slip accuracy**: `FC-WB-ADER-LTS` RMS error **`8.16e-5 m`** (`0.0022%` rel. $L^2$) vs. `upwind + local_ck` **`0.655 m`** (`17.85%` rel. $L^2$, **`8,028×` worse**!).
+- **Quadrature-integrated seismic moment $M_0$**: `GTS C=0.10` = `4.92121e19 N·m`, `FC-WB-ADER-LTS` = `4.92113e19 N·m` (**`0.0016%` difference**, exact `0.0 m³` late potency), `upwind + local_ck` = `5.12812e19 N·m` (**`+4.20%` inflation**, `9.312e4 m³` spurious late potency over `20–30 s`).
