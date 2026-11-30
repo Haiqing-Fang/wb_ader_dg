@@ -2199,9 +2199,9 @@ WBAder3DGPU::WBAder3DGPU(const TetBasis3D& basis_, const TetMesh3D& mesh_, const
     auto alloc_gpu = [&](void** ptr, std::size_t bytes) {
         if (bytes == 0) bytes = 8;
         allocated_bytes += bytes;
-        // Strict VRAM safety guard (< 9.5 GB!)
-        if (allocated_bytes > 9500ULL * 1024ULL * 1024ULL) {
-            throw std::runtime_error("GPU VRAM safety guard triggered (> 9.5 GB)!");
+        // Strict VRAM safety guard (< 16.0 GB on 80 GB A100!)
+        if (allocated_bytes > 16000ULL * 1024ULL * 1024ULL) {
+            throw std::runtime_error("GPU VRAM safety guard triggered (> 16.0 GB)!");
         }
         CUDA_CHECK(cudaMalloc(ptr, bytes));
     };

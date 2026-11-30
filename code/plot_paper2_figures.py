@@ -9,6 +9,7 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.tri as mtri
 from matplotlib.colors import LogNorm
 from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
 
@@ -569,36 +570,37 @@ def make_fig8():
     gpu_rows = sb["gpu_lts_vs_gts_and_cfl"]
     cpu_rows = sb["gpu_vs_cpu_openmp_h500"]
 
-    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(13.6, 4.3))
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(14.3, 4.35))
 
     # Panel (a): Algorithmic Speedup (Multi-Rate LTS vs GTS & vs Small-CFL GTS Fallback) on 1x A100
     labels_a = [
-        "h500 O4\n(20.9M DOF)",
-        "h500 O5\n(36.6M DOF)",
-        "h500 O6\n(58.5M DOF)",
-        "h300 O4\n(54.0M DOF)",
-        "h300 O5\n(94.6M DOF)",
+        "h500 O4\n(20.9M)",
+        "h500 O5\n(36.6M)",
+        "h500 O6\n(58.5M)",
+        "h300 O4\n(54.0M)",
+        "h300 O5\n(94.6M)",
+        "h300 O6\n(151.3M)",
     ]
     sp_lts_gts = [r["speedup_lts_vs_gts_same_cfl"] for r in gpu_rows]
     sp_ck10 = [r["speedup_lts_vs_ck_gts010"] for r in gpu_rows]
     sp_ck08 = [r["speedup_lts_vs_ck_gts008"] for r in gpu_rows]
 
     x = np.arange(len(labels_a))
-    w = 0.25
+    w = 0.255
     ax1.bar(x - w, sp_lts_gts, width=w, color=C_BLUE, label="5-cl LTS vs GTS (same CFL)")
     ax1.bar(x,     sp_ck10,    width=w, color=C_GREEN, label="LTS vs ck-GTS (CFL=0.10)")
     ax1.bar(x + w, sp_ck08,    width=w, color=C_GOLD, label="LTS vs ck-GTS (CFL=0.08)")
     for i in range(len(labels_a)):
-        ax1.text(x[i] - w - 0.03, sp_lts_gts[i] + 0.14, f"{sp_lts_gts[i]:.2f}x", ha="center", va="bottom", fontsize=6.3, color=C_BLUE, fontweight="bold")
-        ax1.text(x[i],            sp_ck10[i] + 0.14,    f"{sp_ck10[i]:.2f}x",    ha="center", va="bottom", fontsize=6.3, color="#004D40", fontweight="bold")
-        ax1.text(x[i] + w + 0.02, sp_ck08[i] + 0.14,    f"{sp_ck08[i]:.2f}x",    ha="center", va="bottom", fontsize=6.3, color="#996600", fontweight="bold")
+        ax1.text(x[i] - w - 0.02, sp_lts_gts[i] + 0.13, f"{sp_lts_gts[i]:.2f}x", ha="center", va="bottom", fontsize=5.6, color=C_BLUE, fontweight="bold")
+        ax1.text(x[i],            sp_ck10[i] + 0.13,    f"{sp_ck10[i]:.2f}x",    ha="center", va="bottom", fontsize=5.6, color="#004D40", fontweight="bold")
+        ax1.text(x[i] + w + 0.02, sp_ck08[i] + 0.13,    f"{sp_ck08[i]:.2f}x",    ha="center", va="bottom", fontsize=5.6, color="#996600", fontweight="bold")
     ax1.axhline(1.0, color="black", ls=":", lw=0.9)
-    ax1.set_ylim(0, 8.6)
+    ax1.set_ylim(0, 8.7)
     ax1.set_xticks(x)
-    ax1.set_xticklabels(labels_a, fontsize=7.6)
+    ax1.set_xticklabels(labels_a, fontsize=7.0)
     ax1.set_ylabel("Wall-clock speedup ratio (x)")
     ax1.set_title("(a) Algorithmic LTS + CFL Speedup (1x A100)")
-    ax1.legend(loc="upper right", frameon=True, framealpha=0.93, fontsize=7.0)
+    ax1.legend(loc="upper right", frameon=True, framealpha=0.93, fontsize=6.8)
 
     # Panel (b): Hardware FP64 Acceleration: 1x NVIDIA A100 GPU vs Dual AMD EPYC 7F72 CPU
     ord_lbls = ["Order 4\n(N=3, 20.9M)", "Order 5\n(N=4, 36.6M)", "Order 6\n(N=5, 58.5M)"]
@@ -1003,64 +1005,61 @@ def make_fig11():
              transform=ax2.transAxes, fontsize=7.4, color="white",
              bbox=dict(boxstyle="round,pad=0.3", facecolor="#0d2b24", edgecolor=C_GREEN, alpha=0.88))
 
-    def binned_profile(coord, vals, bins):
-        idx = np.digitize(coord, bins) - 1
-        xc_out, ym_out = [], []
-        for b in range(len(bins) - 1):
-            m = idx == b
-            if np.any(m):
-                xc_out.append(0.5 * (bins[b] + bins[b + 1]))
-                ym_out.append(float(np.mean(vals[m])))
-        return np.array(xc_out), np.array(ym_out)
+    # Un-binned nodal triangulation along fault plane (preserves true grid-scale sawtooth spikes)
+    coords = np.round(np.column_stack([x_km[active], z_km[active]]), 4)
+    ucoords, inv = np.unique(coords, axis=0, return_inverse=True)
+    tri_f = mtri.Triangulation(ucoords[:, 0], ucoords[:, 1])
 
-    # Panel (c): Along-strike transect at hypocentral depth z = -7.5 km
-    mask_z = active & (np.abs(z_km + 7.5) <= 0.24)
-    xbins = np.linspace(-15.0, 15.0, 121)
-    xs_gt, ys_gt = binned_profile(x_km[mask_z], D_gt[mask_z], xbins)
-    xs_fc, ys_fc = binned_profile(x_km[mask_z], D_fc[mask_z], xbins)
-    xs_up, ys_up = binned_profile(x_km[mask_z], D_up[mask_z], xbins)
+    def nodal_max_f(arr_act):
+        out = np.zeros(len(ucoords), dtype=np.float64)
+        np.maximum.at(out, inv, arr_act)
+        return out
 
-    ax3.plot(xs_up, ys_up, color=C_RED, lw=1.6, label="upwind + local_ck (5-cl LTS, jagged barrier overshoot)")
-    ax3.plot(xs_gt, ys_gt, color="black", lw=2.5, label="GTS CFL=0.10 reference (3,011 s)")
-    ax3.plot(xs_fc, ys_fc, color=C_GREEN, ls="--", lw=2.0, label="FC-WB-ADER-LTS (429 s, overlays ref)")
+    it_gt = mtri.LinearTriInterpolator(tri_f, nodal_max_f(D_gt[active]))
+    it_fc = mtri.LinearTriInterpolator(tri_f, nodal_max_f(D_fc[active]))
+    it_up = mtri.LinearTriInterpolator(tri_f, nodal_max_f(D_up[active]))
+
+    # Panel (c): Un-binned along-strike transect at hypocentral depth z = -7.5 km
+    xs_line = np.linspace(-14.85, 14.85, 650)
+    zs_h = np.full_like(xs_line, -7.5)
+
+    ax3.plot(xs_line, it_up(xs_line, zs_h), color=C_RED, lw=1.45,
+             label="upwind + local_ck (un-binned sawtooth spikes up to 12.1 m)")
+    ax3.plot(xs_line, it_gt(xs_line, zs_h), color="black", lw=2.55,
+             label="WB GTS CFL=0.10 reference (3,011 s)")
+    ax3.plot(xs_line, it_fc(xs_line, zs_h), color=C_GREEN, ls="--", lw=2.0,
+             label="FC-WB-ADER-LTS (429 s, overlays ref)")
     for xv in (-9.0, -6.0, -1.5, 1.5, 6.0, 9.0):
-        ax3.axvline(xv, color=C_GRAY, ls=":", lw=0.8, alpha=0.65)
-    ax3.text(-7.5, 6.45, "High-stress\n(78 MPa)", ha="center", fontsize=7.2, color="#444444")
-    ax3.text(0.0, 6.45, "Nucleation\n(81.6 MPa)", ha="center", fontsize=7.2, color="#444444")
-    ax3.text(7.5, 6.45, "Low-stress\n(62 MPa)", ha="center", fontsize=7.2, color="#444444")
+        ax3.axvline(xv, color=C_GRAY, ls=":", lw=0.85, alpha=0.65)
+    ax3.text(-7.5, 12.1, "High-stress\n(78 MPa)", ha="center", fontsize=7.0, color="#444444")
+    ax3.text(0.0, 12.4, "Nucleation\n(81.6 MPa)", ha="center", fontsize=7.0, color="#444444")
+    ax3.text(7.5, 12.1, "Low-stress\n(62 MPa)", ha="center", fontsize=7.0, color="#444444")
     ax3.set_xlim(-15.2, 15.2)
-    ax3.set_ylim(-0.2, 7.4)
+    ax3.set_ylim(-0.2, 14.6)
     ax3.set_xlabel("Along-strike $x$ at hypocentral depth $z = -7.5\\,\\mathrm{km}$ (km)")
     ax3.set_ylabel("Final slip $D(x, -7.5\\,\\mathrm{km}, 30\\,\\mathrm{s})$ (m)")
-    ax3.set_title("(c) Along-Strike Slip Transect ($z = -7.5$ km)")
-    ax3.legend(loc="lower center", frameon=True, framealpha=0.94, fontsize=7.2)
+    ax3.set_title("(c) Un-Binned Along-Strike Slip Transect ($z = -7.5$ km)")
+    ax3.legend(loc="lower center", frameon=True, framealpha=0.95, fontsize=6.9)
 
-    # Panel (d): Down-dip transects at x = 0 km (nucleation) & x = -7.5 km (78 MPa patch)
-    zbins = np.linspace(-15.0, 0.0, 61)
-    m_x0 = active & (np.abs(x_km - 0.0) <= 0.25)
-    m_x7 = active & (np.abs(x_km + 7.5) <= 0.25)
+    # Panel (d): Un-binned down-dip transects at x = 0 km (nucleation) & x = -7.5 km (78 MPa patch)
+    zs_line = np.linspace(-14.85, -0.08, 500)
+    x0_l = np.zeros_like(zs_line)
+    x7_l = np.full_like(zs_line, -7.5)
 
-    z0_gt, d0_gt = binned_profile(z_km[m_x0], D_gt[m_x0], zbins)
-    z0_fc, d0_fc = binned_profile(z_km[m_x0], D_fc[m_x0], zbins)
-    z0_up, d0_up = binned_profile(z_km[m_x0], D_up[m_x0], zbins)
-    z7_gt, d7_gt = binned_profile(z_km[m_x7], D_gt[m_x7], zbins)
-    z7_fc, d7_fc = binned_profile(z_km[m_x7], D_fc[m_x7], zbins)
-    z7_up, d7_up = binned_profile(z_km[m_x7], D_up[m_x7], zbins)
-
-    ax4.plot(d0_up, z0_up, color=C_RED, lw=1.6, ls="-", label="upwind ($x=0$ km)")
-    ax4.plot(d0_gt, z0_gt, color="black", lw=2.5, label="GTS C=0.10 ($x=0$ km)")
-    ax4.plot(d0_fc, z0_fc, color=C_GREEN, ls="--", lw=2.0, label="FC-WB-ADER-LTS ($x=0$ km)")
-    ax4.plot(d7_up, z7_up, color=C_GOLD, lw=1.5, ls="-.", label="upwind ($x=-7.5$ km)")
-    ax4.plot(d7_gt, z7_gt, color=C_BLUE, lw=2.1, alpha=0.85, label="GTS C=0.10 ($x=-7.5$ km)")
-    ax4.plot(d7_fc, z7_fc, color="#44EEBB", ls=":", lw=2.0, label="FC-WB-ADER-LTS ($x=-7.5$ km)")
-    ax4.axhline(-6.0, color=C_GRAY, ls=":", lw=0.8, alpha=0.6)
-    ax4.axhline(-9.0, color=C_GRAY, ls=":", lw=0.8, alpha=0.6)
-    ax4.set_xlim(-0.2, 8.8)
+    ax4.plot(it_up(x0_l, zs_line), zs_line, color=C_RED, lw=1.45, ls="-", label="upwind ($x=0$ km)")
+    ax4.plot(it_gt(x0_l, zs_line), zs_line, color="black", lw=2.5, label="WB GTS C=0.10 ($x=0$ km)")
+    ax4.plot(it_fc(x0_l, zs_line), zs_line, color=C_GREEN, ls="--", lw=2.0, label="FC-WB-ADER-LTS ($x=0$ km)")
+    ax4.plot(it_up(x7_l, zs_line), zs_line, color=C_GOLD, lw=1.4, ls="-.", label="upwind ($x=-7.5$ km)")
+    ax4.plot(it_gt(x7_l, zs_line), zs_line, color=C_BLUE, lw=2.1, alpha=0.85, label="WB GTS C=0.10 ($x=-7.5$ km)")
+    ax4.plot(it_fc(x7_l, zs_line), zs_line, color="#44EEBB", ls=":", lw=2.0, label="FC-WB-ADER-LTS ($x=-7.5$ km)")
+    ax4.axhline(-6.0, color=C_GRAY, ls=":", lw=0.85, alpha=0.6)
+    ax4.axhline(-9.0, color=C_GRAY, ls=":", lw=0.85, alpha=0.6)
+    ax4.set_xlim(-0.2, 11.4)
     ax4.set_ylim(-15.2, 0.3)
     ax4.set_xlabel("Final slip $D(x, z, 30\\,\\mathrm{s})$ (m)")
     ax4.set_ylabel("Depth $z$ (km)")
-    ax4.set_title("(d) Down-Dip Slip Transects ($x = 0$ & $-7.5$ km)")
-    ax4.legend(loc="lower right", frameon=True, framealpha=0.93, fontsize=7.0, ncol=2)
+    ax4.set_title("(d) Un-Binned Down-Dip Transects ($x = 0$ & $-7.5$ km)")
+    ax4.legend(loc="lower right", frameon=True, framealpha=0.93, fontsize=6.9, ncol=2)
 
     fig.tight_layout()
     save_fig(fig, "fig11_3d_tpv5_spatial_fault_and_transects")
@@ -1136,13 +1135,14 @@ def make_fig12():
     ax3.axvspan(20.0, 30.0, color="#eefaf3", alpha=0.75, zorder=0)
     ax3.text(25.0, 1.3, "Post-arrest window\n(20–30 s):\nFC-LTS dD = 0.0 m", ha="center",
              fontsize=6.8, color="#004D40", fontweight="bold")
-    ax3.text(0.39, 0.54,
+    ax3.text(0.37, 0.49,
              "1x NVIDIA A100 FP64 Scaling:\n"
              "  O4 (20.9M): 3.48 GDOF/s (1.07 GiB)\n"
              "  O5 (36.6M): 1.91 GDOF/s (2.36 GiB)\n"
              "  O6 (58.5M): 1.34 GDOF/s (4.17 GiB)\n"
-             "  h300 O5 (94.6M): 6.08 GiB VRAM",
-             transform=ax3.transAxes, fontsize=6.2, color="#1b2430",
+             "  h300 O5 (94.6M): 1.51 GDOF/s (6.08 GiB)\n"
+             "  h300 O6 (151.3M): 1.59 GDOF/s (10.78 GiB)",
+             transform=ax3.transAxes, fontsize=5.9, color="#1b2430",
              bbox=dict(boxstyle="round,pad=0.25", facecolor="#f6f8fa", edgecolor=C_BLUE, alpha=0.96))
     ax3.set_xlim(0, 30.5)
     ax3.set_ylim(0, 15.2)

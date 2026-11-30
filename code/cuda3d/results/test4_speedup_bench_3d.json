@@ -88,6 +88,23 @@
       "speedup_lts_vs_gts_same_cfl": 1.73510497621,
       "speedup_lts_vs_ck_gts010": 4.12038589081,
       "speedup_lts_vs_ck_gts008": 5.15048236351
+    },
+    {
+      "tag": "h300_O6",
+      "mesh": "tpv5_lts_h300.msh",
+      "N": 5, "order": 6, "Np": 56,
+      "num_elems": 300209, "total_dofs_M": 151.305336,
+      "num_clusters": 5, "cluster_counts": [35055, 139896, 79727, 24560, 20971],
+      "cfl_fc_ader": 0.35, "dt_macro_s": 0.00312111005115,
+      "R_lts_theory": 2.32152483728, "vram_mb": 11038.3227997,
+      "fc_lts_macro_s": 1.51791123367, "fc_lts_wall_per_phys_s": 486.336979084,
+      "fc_lts_gdof_actual": 0.686996488906, "fc_lts_gdof_effective": 1.59487941212,
+      "fc_gts_step_s": 0.202854632, "fc_gts_wall_per_phys_s": 1039.91017901,
+      "ck_gts010_step_s": 0.12044709675, "ck_gts010_wall_per_phys_s": 2161.10207825,
+      "ck_gts008_wall_per_phys_s": 2701.37759782,
+      "speedup_lts_vs_gts_same_cfl": 2.13825027446,
+      "speedup_lts_vs_ck_gts010": 4.44363100318,
+      "speedup_lts_vs_ck_gts008": 5.55453875398
     }
   ],
   "gpu_vs_cpu_openmp_h500": [

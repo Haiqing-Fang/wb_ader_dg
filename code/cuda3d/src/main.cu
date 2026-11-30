@@ -1748,7 +1748,8 @@ inline void cpu_eval_wb_stage_openmp(
     }
 }
 
-int run_test_speedup_bench(const std::string& mesh_dir, const std::string& out_json) {
+int run_test_speedup_bench(const std::string& mesh_dir, const std::string& out_json,
+                           const std::string& only_tag = "") {
     std::printf("=== Running Speedup & Scaling Benchmark (3-Tier A100 GPU / Multi-Rate LTS / 48-Core EPYC CPU) ===\n");
     const double rho = 2670.0, mu = 3.2038123e10, lam = 3.2043754e10;
 
@@ -1780,6 +1781,7 @@ int run_test_speedup_bench(const std::string& mesh_dir, const std::string& out_j
         {"h500_O6", "tpv5_lts_h500.msh", 5, 5, 0.35},
         {"h300_O4", "tpv5_lts_h300.msh", 3, 5, 0.38},
         {"h300_O5", "tpv5_lts_h300.msh", 4, 5, 0.38},
+        {"h300_O6", "tpv5_lts_h300.msh", 5, 5, 0.35},
     };
 
     struct CpuCompareInput {
@@ -1795,6 +1797,7 @@ int run_test_speedup_bench(const std::string& mesh_dir, const std::string& out_j
 
     bool first_t = true;
     for (const auto& bt : targets) {
+        if (!only_tag.empty() && bt.tag != only_tag) continue;
         std::string mpath = mesh_dir + "/" + bt.msh_file;
         if (!std::filesystem::exists(mpath)) {
             std::printf("  [SKIP] Mesh not found: %s\n", mpath.c_str());
@@ -4095,6 +4098,7 @@ int main(int argc, char** argv) {
     std::string mesh_dir = "meshes";
     std::string out_json;
     std::string out_bin;
+    std::string bench_tag;
     int order = 3;
     int lts_levels = 5;
     double cfl = 0.38;
@@ -4117,6 +4121,7 @@ int main(int argc, char** argv) {
         else if (auto v = val("--mesh_dir="); !v.empty()) mesh_dir = v;
         else if (auto v = val("--out_json="); !v.empty()) out_json = v;
         else if (auto v = val("--out_bin="); !v.empty()) out_bin = v;
+        else if (auto v = val("--bench_tag="); !v.empty()) bench_tag = v;
         else if (auto v = val("--order="); !v.empty()) order = std::stoi(v);
         else if (auto v = val("--lts_levels="); !v.empty()) lts_levels = std::stoi(v);
         else if (auto v = val("--cfl="); !v.empty()) cfl = std::stod(v);
@@ -4148,7 +4153,7 @@ int main(int argc, char** argv) {
             if (mesh_path.empty()) mesh_path = "meshes/tpv5_lts_h500.msh";
             return wb_ader3d::run_test_p4b_lts_blowup(mesh_path, out_json);
         } else if (test == "speedup_bench") {
-            return wb_ader3d::run_test_speedup_bench(mesh_dir, out_json);
+            return wb_ader3d::run_test_speedup_bench(mesh_dir, out_json, bench_tag);
         } else if (test == "coupled_gl_3d") {
             return wb_ader3d::run_test_coupled_gl_3d(out_json);
         } else if (test == "rsf_rupture_3d") {

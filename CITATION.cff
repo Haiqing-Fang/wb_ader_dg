@@ -7,7 +7,7 @@ authors:
     given-names: Haiqing
     affiliation: "Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China"
     orcid: "https://orcid.org/0009-0008-2800-3541"
-version: "1.5.1-preprint"
+version: "1.6.0-preprint"
 date-released: "2026-11-30"
 doi: "10.5281/zenodo.24651989"
 license: "GPL-3.0-only"

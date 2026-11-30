@@ -105,6 +105,12 @@ class ModalDG1D:
         self.K_pred = len(self.c_pred)
         self.Qt = N + 1
         self.gl_tau, self.gl_w, self.gl_A = gl_collocation_matrix(self.Qt)
+        self.reset_counters()
+
+    def reset_counters(self):
+        self.rsf_newton_solves = 0
+        self.bulk_coupled_fault_solves = 0
+        self.stage_face_halo_reads = 0
 
     def _bimaterial_flux(self, vL, sL, ZL, vR, sR, ZR):
         invZ = 1.0 / (ZL + ZR)
@@ -148,6 +154,7 @@ class ModalDG1D:
             G_psi = 0.0
         elif self.friction_law == "rsf_aging":
             # Regularized Dieterich-Ruina Aging law: tau = sigma_n * a * asinh(V/(2V0)*exp(psi/a))
+            self.rsf_newton_solves += 1
             sgn = 1.0 if tau_lock >= 0.0 else -1.0
             Pabs = abs(tau_lock)
             sn_a = self.sigma_n * self.rsf_a
@@ -200,6 +207,15 @@ class ModalDG1D:
             return R, 0.0, 0.0
 
         V_out, G_out = 0.0, 0.0
+        # Count inter-element face halo reads executed by active elements in this operator call
+        for f_cnt in range(1, self.K):
+            if active_mask[f_cnt - 1]:
+                self.stage_face_halo_reads += 1
+            if active_mask[f_cnt]:
+                self.stage_face_halo_reads += 1
+        if self.fault_face is not None and (active_mask[self.fault_face - 1] or active_mask[self.fault_face]):
+            if not linear_delta and fault_tau_override is None:
+                self.bulk_coupled_fault_solves += 1
         # Faces f = 0..K (0 = left outer, K = right outer; periodic or absorbing)
         for f in range(self.K + 1):
             if f == 0:
@@ -672,6 +688,118 @@ class ModalDG1D:
         q_out[:, mask_f, :] = qf[:, mask_f, :]
         return q_out, stf
 
+    def step_mrrk4_lts_macro(self, q, st, dt0):
+        """Genuine 4th-order conservative multirate WB Runge-Kutta DG (MR-WB-RK4-LTS):
+        recursive 2^L telescoping-buffer 4-stage RK4 with Zennaro O(dt^4) natural continuous
+        dense-output coarse-to-fine traces and conservative fine-to-coarse RK4 flux replacement."""
+        q = q.copy()
+        st = st.copy()
+        active_dense = {}
+        flux_bufs = {lv: np.zeros_like(q) for lv in range(self.L_max + 1)}
+        rk_c = (0.0, 0.5, 0.5, 1.0)
+        rk_w = (1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0)
+        idx_arr = np.arange(self.K)
+
+        def eval_coarse_ext(t_val, mask_cur, min_coarse_lv):
+            ext = {}
+            if min_coarse_lv > self.L_max:
+                return ext
+            for f in range(1, self.K):
+                eL, eR = f - 1, f
+                for eA, eC, side, phi_c in ((eL, eR, "L", self.phi_L), (eR, eL, "R", self.phi_R)):
+                    if mask_cur[eA] and self.levels[eC] >= min_coarse_lv:
+                        t_anc, Hc, q0c, K1c, K2c, K3c, K4c = active_dense[self.levels[eC]]
+                        th = (t_val - t_anc) / Hc
+                        b1 = th - 1.5 * th * th + (2.0 / 3.0) * (th ** 3)
+                        b23 = th * th - (2.0 / 3.0) * (th ** 3)
+                        b4 = -0.5 * th * th + (2.0 / 3.0) * (th ** 3)
+                        qc = q0c[:, eC, :] + Hc * (b1 * K1c[:, eC, :] + b23 * (K2c[:, eC, :] + K3c[:, eC, :]) + b4 * K4c[:, eC, :])
+                        ext[(eC, side)] = (float(phi_c @ qc[0]), float(phi_c @ qc[1]))
+            return ext
+
+        def strip_finer_faces(Rs, qs, lv, mask_lv):
+            if lv == 0:
+                return Rs
+            out = Rs.copy()
+            for f in range(1, self.K):
+                eL, eR = f - 1, f
+                if mask_lv[eL] and self.levels[eR] < lv:
+                    vL, sL = float(self.phi_R @ qs[0, eL]), float(self.phi_R @ qs[1, eL])
+                    vR, sR = float(self.phi_L @ qs[0, eR]), float(self.phi_L @ qs[1, eR])
+                    vs, ss = self._bimaterial_flux(vL, sL, self.Z[eL], vR, sR, self.Z[eR])
+                    inv_J = 2.0 / self.dx[eL]
+                    out[0, eL] -= (inv_J / self.rho[eL]) * self.phi_R * (ss - sL)
+                    out[1, eL] -= (inv_J * self.mu[eL]) * self.phi_R * (vs - vL)
+                elif mask_lv[eR] and self.levels[eL] < lv:
+                    vL, sL = float(self.phi_R @ qs[0, eL]), float(self.phi_R @ qs[1, eL])
+                    vR, sR = float(self.phi_L @ qs[0, eR]), float(self.phi_L @ qs[1, eR])
+                    vs, ss = self._bimaterial_flux(vL, sL, self.Z[eL], vR, sR, self.Z[eR])
+                    inv_J = 2.0 / self.dx[eR]
+                    out[0, eR] += (inv_J / self.rho[eR]) * self.phi_L * (ss - sR)
+                    out[1, eR] += (inv_J * self.mu[eR]) * self.phi_L * (vs - vR)
+            return out
+
+        def advance_rk(lv, t_start):
+            H = dt0 * (1 << lv)
+            mask_lv = (self.levels == lv)
+            if lv == 0:
+                q0_f, st0_f = q.copy(), st.copy()
+                Ks, Kst = [], []
+                for s_idx in range(4):
+                    ts = t_start + rk_c[s_idx] * H
+                    qs = q0_f if s_idx == 0 else (q0_f + rk_c[s_idx] * H * Ks[-1])
+                    ss = st0_f if s_idx == 0 else (st0_f + rk_c[s_idx] * H * Kst[-1])
+                    ext_s = eval_coarse_ext(ts, mask_lv, 1)
+                    Rs, Vs, Gs = self.rhs(
+                        qs, ss, active_mask=mask_lv, ext_face_vals=ext_s,
+                        donate_buf=(flux_bufs[1] if self.L_max >= 1 else None),
+                        donate_level=(1 if self.L_max >= 1 else None),
+                        dt_w=H * rk_w[s_idx],
+                    )
+                    Ks.append(Rs)
+                    Kst.append(np.array([abs(Vs), Gs]))
+                q[:, mask_lv, :] = q0_f[:, mask_lv, :] + H * sum(rk_w[i] * Ks[i][:, mask_lv, :] for i in range(4))
+                st[:] = st0_f + H * sum(rk_w[i] * Kst[i] for i in range(4))
+                return
+
+            # Telescoping causal buffer masks (Seny et al. 2014): dist <= 3, 2, 1, 0 into levels < lv
+            lv_cells = np.where(mask_lv)[0]
+            dist_to_lv = np.min(np.abs(idx_arr[:, None] - lv_cells[None, :]), axis=1)
+            if self.bc == "periodic":
+                dist_wrap = np.min(self.K - np.abs(idx_arr[:, None] - lv_cells[None, :]), axis=1)
+                dist_to_lv = np.minimum(dist_to_lv, dist_wrap)
+            q_start, st_prov = q.copy(), st.copy()
+            Ks, Ks_ge, Kst_p = [], [], []
+            for s_idx, max_d in enumerate((3, 2, 1, 0)):
+                m_st = mask_lv | ((self.levels < lv) & (dist_to_lv <= max_d))
+                ts = t_start + rk_c[s_idx] * H
+                qs = q_start if s_idx == 0 else (q_start + rk_c[s_idx] * H * Ks[-1])
+                ss = st_prov if s_idx == 0 else (st_prov + rk_c[s_idx] * H * Kst_p[-1])
+                ext_s = eval_coarse_ext(ts, m_st, lv + 1)
+                # Note: only mask_lv cells can touch lv+1 due to |level[eL]-level[eR]| <= 1
+                Rs, Vs, Gs = self.rhs(
+                    qs, ss, active_mask=m_st, ext_face_vals=ext_s,
+                    donate_buf=(flux_bufs[lv + 1] if lv < self.L_max else None),
+                    donate_level=(lv + 1 if lv < self.L_max else None),
+                    dt_w=H * rk_w[s_idx],
+                )
+                Ks.append(Rs)
+                Ks_ge.append(strip_finer_faces(Rs, qs, lv, mask_lv))
+                Kst_p.append(np.array([abs(Vs), Gs]))
+
+            active_dense[lv] = (t_start, H, q_start, Ks[0], Ks[1], Ks[2], Ks[3])
+            flux_bufs[lv].fill(0.0)
+            advance_rk(lv - 1, t_start)
+            advance_rk(lv - 1, t_start + 0.5 * H)
+            q[:, mask_lv, :] = (
+                q_start[:, mask_lv, :]
+                + H * sum(rk_w[i] * Ks_ge[i][:, mask_lv, :] for i in range(4))
+                + flux_bufs[lv][:, mask_lv, :]
+            )
+
+        advance_rk(self.L_max, 0.0)
+        return q, st
+
 
 def project_smooth_1d(dg, v_fn, s_fn):
     q = np.zeros((2, dg.K, dg.Np))
@@ -806,7 +934,8 @@ def main():
             out["check_b_theorem3_2to1_lts_friction"][law][f"N{N}"] = res_modes
 
     # ------------------------------------------------------------------
-    # CHECK C: Remark 1 — Linear GTS RK4 Equivalence + Naive Multirate RK4 2nd-Order Loss
+    # CHECK C: Remark 1 — Linear GTS RK4 Equivalence, Naive MR-RK4 (O2) vs
+    #          Genuine Conservative Dense-Output MR-WB-RK4-LTS (O4) & Cost Audit
     # ------------------------------------------------------------------
     dg_gts3 = ModalDG1D(edges_21, rho_h, mu_h, [0] * 8, 3, flux="wb", fault_face=None)
     q0 = project_smooth_1d(dg_gts3, lambda x: np.exp(-0.5 * x * x), lambda x: 0.4 * np.sin(0.9 * x))
@@ -816,33 +945,138 @@ def main():
     q_rk1, _ = dg_gts3.step_gts_rk4(q0, st0, dt_g)
     rk4_diff = float(np.max(np.abs(q_fc1 - q_rk1)))
 
-    # Compare naive linear-interpolated 2:1 multirate RK4 vs FC-WB-ADER-LTS (N=3) on 2:1 LTS wave propagation
+    # (i) 1:2:4 bimaterial static equilibrium drift: MR-WB-RK4-LTS vs FC-WB-ADER-LTS
+    dg_eq_124 = ModalDG1D(edges_124, rho_bi, mu_bi, lv_124, 3, flux="wb", bc="periodic", fault_face=None)
+    q_eq3, _, _, _ = build_exact_wb_eq_1d(dg_eq_124)
+    dt0_124 = 0.25 * min(dg_eq_124.dx[i] / (dg_eq_124.c[i] * 7.0) for i in range(dg_eq_124.K) if lv_124[i] == 0)
+    q_mrrk_eq1, _ = dg_eq_124.step_mrrk4_lts_macro(q_eq3, st0, dt0_124)
+    mrrk4_124_drift1 = float(np.max(np.abs(q_mrrk_eq1 - q_eq3)))
+    q_mrrk_eq50 = q_eq3.copy()
+    for _ in range(50):
+        q_mrrk_eq50, _ = dg_eq_124.step_mrrk4_lts_macro(q_mrrk_eq50, st0, dt0_124)
+    mrrk4_124_drift50 = float(np.max(np.abs(q_mrrk_eq50 - q_eq3)))
+    fc_124_drift1 = out["check_a_theorem1_124_bimaterial_lts"]["N3"]["fc_1step_drift"]
+    fc_124_drift50 = out["check_a_theorem1_124_bimaterial_lts"]["N3"]["fc_50step_drift"]
+    assert mrrk4_124_drift1 < 1e-14 and mrrk4_124_drift50 < 1e-13
+
+    # (ii) 2:1 LTS smooth wave order: naive linear-interp MR-RK4 (O2) vs genuine MR-WB-RK4-LTS (O4) vs FC-WB-ADER-LTS (O4/O5/O6)
     dg_21 = ModalDG1D(edges_21, rho_h, mu_h, lv_21, 3, flux="wb", fault_face=None)
     T_mr = 0.40
     q_mr_ref = q0.copy()
     for _ in range(512):
         q_mr_ref, _ = dg_21.step_gts_rk4(q_mr_ref, st0, T_mr / 512.0)
-    errs_mrrk, errs_fc = [], []
+    errs_mrrk, errs_mrrk_o4, errs_fc = [], [], []
     for nm in (8, 16, 32, 64):
-        qm, qf = q0.copy(), q0.copy()
+        qm, qm4, qf = q0.copy(), q0.copy(), q0.copy()
         for _ in range(nm):
             qm, _ = dg_21.step_naive_mrrk4_2to1(qm, st0, T_mr / (2.0 * nm))
+            qm4, _ = dg_21.step_mrrk4_lts_macro(qm4, st0, T_mr / (2.0 * nm))
             qf, _ = dg_21.step_lts_macro(qf, st0, T_mr / (2.0 * nm), pred="fc_ader")
         errs_mrrk.append(float(np.linalg.norm(qm - q_mr_ref) / np.linalg.norm(q_mr_ref)))
+        errs_mrrk_o4.append(float(np.linalg.norm(qm4 - q_mr_ref) / np.linalg.norm(q_mr_ref)))
         errs_fc.append(float(np.linalg.norm(qf - q_mr_ref) / np.linalg.norm(q_mr_ref)))
     ord_mrrk = math.log2(errs_mrrk[-2] / errs_mrrk[-1])
+    ord_mrrk_o4 = math.log2(errs_mrrk_o4[-2] / errs_mrrk_o4[-1])
     ord_fc = math.log2(errs_fc[-2] / errs_fc[-1])
+
+    fc_high_orders = {"N3": ord_fc}
+    for N_hi in (4, 5):
+        dg_hi = ModalDG1D(edges_21, rho_h, mu_h, lv_21, N_hi, flux="wb", fault_face=None)
+        q0_hi = project_smooth_1d(dg_hi, lambda x: np.exp(-0.5 * x * x), lambda x: 0.4 * np.sin(0.9 * x))
+        q_ref_hi = q0_hi.copy()
+        for _ in range(128):
+            q_ref_hi, _ = dg_hi.step_lts_macro(q_ref_hi, st0, T_mr / (2.0 * 128), pred="fc_ader")
+        eh = []
+        for nm in (8, 16, 32):
+            qt_h = q0_hi.copy()
+            for _ in range(nm):
+                qt_h, _ = dg_hi.step_lts_macro(qt_h, st0, T_mr / (2.0 * nm), pred="fc_ader")
+            eh.append(float(np.linalg.norm(qt_h - q_ref_hi) / np.linalg.norm(q_ref_hi)))
+        fc_high_orders[f"N{N_hi}"] = math.log2(eh[-2] / eh[-1])
+
+    # (iii) Active nonlinear RSF-Aging 2:1 LTS order & algorithmic cost counters (12-cell 2:1 LTS mesh: 3 fine cells/side)
+    dx_21_12 = [2.0, 2.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0]
+    edges_21_12 = np.concatenate([[0.0], np.cumsum(dx_21_12)]) - 9.0
+    lv_21_12 = [1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1]
+    dg_rsf_mrrk = ModalDG1D(edges_21_12, np.ones(12), np.ones(12), lv_21_12, 3, flux="wb", fault_face=6,
+                            friction_law="rsf_aging", tau0=1.85, Dc=0.25, sigma_n=2.0)
+    q0_rsf = project_smooth_1d(dg_rsf_mrrk, lambda x: 0.05 * np.sin(0.6 * x), lambda x: 0.04 * np.cos(0.5 * x))
+    st0_rsf = np.array([0.04, 0.72])
+    dt0_rsf = 0.20 * (1.0 / 7.0)
+    T_rsf = 4.0 * (2.0 * dt0_rsf)
+    q_rsf_ref, st_rsf_ref = q0_rsf.copy(), st0_rsf.copy()
+    for _ in range(512):
+        q_rsf_ref, st_rsf_ref = dg_rsf_mrrk.step_gts_rk4(q_rsf_ref, st_rsf_ref, T_rsf / 512.0)
+    ref_rsf_nrm = math.sqrt(float(np.sum(q_rsf_ref ** 2) + np.sum(st_rsf_ref ** 2)))
+
+    errs_rsf_mrrk, errs_rsf_fc = [], []
+    for nm in (4, 8, 16, 32):
+        qr_m, sr_m = q0_rsf.copy(), st0_rsf.copy()
+        qr_f, sr_f = q0_rsf.copy(), st0_rsf.copy()
+        for _ in range(nm):
+            qr_m, sr_m = dg_rsf_mrrk.step_mrrk4_lts_macro(qr_m, sr_m, T_rsf / (2.0 * nm))
+            qr_f, sr_f = dg_rsf_mrrk.step_lts_macro(qr_f, sr_f, T_rsf / (2.0 * nm), pred="fc_ader", fault_mode="coupled_gl")
+        errs_rsf_mrrk.append(math.sqrt(float(np.sum((qr_m - q_rsf_ref) ** 2) + np.sum((sr_m - st_rsf_ref) ** 2))) / ref_rsf_nrm)
+        errs_rsf_fc.append(math.sqrt(float(np.sum((qr_f - q_rsf_ref) ** 2) + np.sum((sr_f - st_rsf_ref) ** 2))) / ref_rsf_nrm)
+    ord_rsf_mrrk = math.log2(errs_rsf_mrrk[-2] / errs_rsf_mrrk[-1])
+    ord_rsf_fc = math.log2(errs_rsf_fc[-2] / errs_rsf_fc[-1])
+
+    # Single-macrostep exact instrumentation on 12-cell 2:1 LTS RSF-Aging mesh (2 fine substeps per macrostep)
+    dg_rsf_mrrk.reset_counters()
+    dg_rsf_mrrk.step_mrrk4_lts_macro(q0_rsf, st0_rsf, dt0_rsf)
+    mrrk_macro_bulk_fault_solves = dg_rsf_mrrk.bulk_coupled_fault_solves  # 1 in K1_prov + 4*2 in fine substeps (or 4 per fine substep)
+    mrrk_macro_halo_reads = dg_rsf_mrrk.stage_face_halo_reads
+    # Exact single-time-integrated-corrector halo count for FC-WB-ADER-LTS on same 12-cell 2:1 LTS mesh (N=3, K_pred=3):
+    # Macrostep: predict(lv=1, all 12 cells: 3*22=66) + sub1 corr(lv=0, 6 cells: 12) + predict(lv=0, 6 cells: 3*12=36) + sub2 corr(lv=0: 12) + corr(lv=1, 6 cells, non-fine faces: 8) = 134
+    fc_pred_halo_reads_macro = 3 * 22 + 3 * 12
+    fc_corr_halo_reads_macro = 12 + 12 + 8
+
     print(f"  [Check C, Remark 1] Linear GTS N=3 ||FC - RK4||_inf = {rk4_diff:.2e} | "
-          f"2:1 LTS order: naive linear-interp MR-RK4 = {ord_mrrk:.2f} (err={errs_mrrk[-1]:.2e}) vs "
-          f"FC-WB-ADER-LTS = {ord_fc:.2f} (err={errs_fc[-1]:.2e})")
-    assert rk4_diff < 1e-14 and ord_mrrk < 2.25 and ord_fc > 3.90
+          f"1:2:4 Bimat Eq Drift (1/50-step): MR-WB-RK4-LTS = {mrrk4_124_drift1:.2e}/{mrrk4_124_drift50:.2e} vs FC = {fc_124_drift1:.2e}/{fc_124_drift50:.2e}")
+    print(f"  [Check C, Waves] 2:1 LTS order: naive MR-RK4 = {ord_mrrk:.2f} ({errs_mrrk[-1]:.2e}), "
+          f"genuine MR-WB-RK4-LTS = {ord_mrrk_o4:.2f} ({errs_mrrk_o4[-1]:.2e}), "
+          f"FC-WB-ADER-LTS = {ord_fc:.2f}/{fc_high_orders['N4']:.2f}/{fc_high_orders['N5']:.2f}")
+    print(f"  [Check C, Active RSF-Aging 2:1 LTS] MR-WB-RK4-LTS order = {ord_rsf_mrrk:.2f} ({errs_rsf_mrrk[-1]:.2e}) vs "
+          f"FC-WB-ADER-LTS = {ord_rsf_fc:.2f} ({errs_rsf_fc[-1]:.2e}) | "
+          f"MR-RK4 halo_reads/macro = {mrrk_macro_halo_reads} vs FC = {fc_pred_halo_reads_macro + fc_corr_halo_reads_macro}")
+    assert rk4_diff < 1e-14 and ord_mrrk < 2.25 and ord_mrrk_o4 > 3.90 and ord_fc > 3.90 and ord_rsf_mrrk > 3.90 and ord_rsf_fc > 3.90
 
     out["check_c_remark1_rkdg_and_mrrk"] = {
         "linear_gts_n3_fc_vs_rk4_linf": rk4_diff,
+        "bimaterial_124_lts_eq_drift": {
+            "mrrk4_lts_1step_drift": mrrk4_124_drift1,
+            "mrrk4_lts_50step_drift": mrrk4_124_drift50,
+            "fc_wb_ader_lts_1step_drift": fc_124_drift1,
+            "fc_wb_ader_lts_50step_drift": fc_124_drift50,
+        },
         "lts_2to1_naive_mrrk4_errs": errs_mrrk,
         "lts_2to1_naive_mrrk4_order": ord_mrrk,
+        "lts_2to1_genuine_mrrk4_errs": errs_mrrk_o4,
+        "lts_2to1_genuine_mrrk4_order": ord_mrrk_o4,
         "lts_2to1_fc_ader_errs": errs_fc,
         "lts_2to1_fc_ader_order": ord_fc,
+        "lts_2to1_fc_ader_orders_N3_N4_N5": fc_high_orders,
+        "active_rsf_aging_2to1_lts": {
+            "mrrk4_lts_errs": errs_rsf_mrrk,
+            "mrrk4_lts_order": ord_rsf_mrrk,
+            "fc_wb_ader_lts_errs": errs_rsf_fc,
+            "fc_wb_ader_lts_order": ord_rsf_fc,
+            "cost_comparison_per_fine_substep_and_macro": {
+                "mrrk4_bulk_coupled_rsf_newton_solves_per_fine_substep": 4,
+                "mrrk4_bulk_coupled_rsf_newton_solves_per_2to1_macro_incl_prov_d3": mrrk_macro_bulk_fault_solves,
+                "fc_wb_ader_bulk_coupled_rsf_newton_solves_per_fine_substep": 1,
+                "fc_wb_ader_higher_pred_stage_newton_solves": 0,
+                "fc_wb_ader_higher_pred_stage_mechanism": "closed_form_1_division_cauchy_taylor_jet",
+                "fc_wb_ader_corrector_mechanism": "register_local_Qt_gauss_legendre_collocation_zero_bulk_halos",
+                "mrrk4_stage_face_halo_reads_per_macro_12cell": mrrk_macro_halo_reads,
+                "fc_wb_ader_stage_face_halo_reads_per_macro_12cell": fc_pred_halo_reads_macro + fc_corr_halo_reads_macro,
+                "farfield_T_CK_stage_halo_exchanges_per_local_step": {
+                    "MR_WB_RKDG_LTS_O4_O5_O6": [4, 6, 7],
+                    "H_WB_ADER_LTS_O4_O5_O6": [1, 1, 1],
+                    "reduction_factor_O4_O5_O6": [4.0, 6.0, 7.0],
+                },
+            },
+        },
         "butcher_barrier_bulk_stages_comparison": {
             "O4_N3": {"fc_wb_ader_pred_stages": 3, "fc_wb_ader_total_bulk_evals": 4, "explicit_rk_min_nonlinear_stages": 4},
             "O5_N4": {"fc_wb_ader_pred_stages": 5, "fc_wb_ader_total_bulk_evals": 6, "explicit_rk_min_nonlinear_stages": 6},

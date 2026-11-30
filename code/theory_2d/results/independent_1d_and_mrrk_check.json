@@ -228,6 +228,12 @@
   },
   "check_c_remark1_rkdg_and_mrrk": {
     "linear_gts_n3_fc_vs_rk4_linf": 2.220446049250313e-16,
+    "bimaterial_124_lts_eq_drift": {
+      "mrrk4_lts_1step_drift": 8.14893262927413e-16,
+      "mrrk4_lts_50step_drift": 8.326672684688674e-15,
+      "fc_wb_ader_lts_1step_drift": 8.285371939947419e-16,
+      "fc_wb_ader_lts_50step_drift": 7.66053886991358e-15
+    },
     "lts_2to1_naive_mrrk4_errs": [
       5.339594622532965e-05,
       1.327330706289535e-05,
@@ -235,6 +241,13 @@
       8.301506096675314e-07
     ],
     "lts_2to1_naive_mrrk4_order": 1.998984643227882,
+    "lts_2to1_genuine_mrrk4_errs": [
+      3.0804888372549112e-06,
+      1.9788511647239326e-07,
+      1.2539557001754491e-08,
+      7.889787236536066e-10
+    ],
+    "lts_2to1_genuine_mrrk4_order": 3.990356175510812,
     "lts_2to1_fc_ader_errs": [
       3.0833346891833874e-06,
       1.9813751594437518e-07,
@@ -242,6 +255,54 @@
       7.90216753363889e-10
     ],
     "lts_2to1_fc_ader_order": 3.9902159362923553,
+    "lts_2to1_fc_ader_orders_N3_N4_N5": {
+      "N3": 3.9902159362923553,
+      "N4": 4.957412988265865,
+      "N5": 5.985670477116977
+    },
+    "active_rsf_aging_2to1_lts": {
+      "mrrk4_lts_errs": [
+        2.6835137730881313e-05,
+        1.5704569187576297e-06,
+        9.554600604249655e-08,
+        5.898948985839477e-09
+      ],
+      "mrrk4_lts_order": 4.01766572988607,
+      "fc_wb_ader_lts_errs": [
+        2.680987405568983e-05,
+        1.5689682220827001e-06,
+        9.547623539344209e-08,
+        5.895559136869991e-09
+      ],
+      "fc_wb_ader_lts_order": 4.017441131895479,
+      "cost_comparison_per_fine_substep_and_macro": {
+        "mrrk4_bulk_coupled_rsf_newton_solves_per_fine_substep": 4,
+        "mrrk4_bulk_coupled_rsf_newton_solves_per_2to1_macro_incl_prov_d3": 9,
+        "fc_wb_ader_bulk_coupled_rsf_newton_solves_per_fine_substep": 1,
+        "fc_wb_ader_higher_pred_stage_newton_solves": 0,
+        "fc_wb_ader_higher_pred_stage_mechanism": "closed_form_1_division_cauchy_taylor_jet",
+        "fc_wb_ader_corrector_mechanism": "register_local_Qt_gauss_legendre_collocation_zero_bulk_halos",
+        "mrrk4_stage_face_halo_reads_per_macro_12cell": 160,
+        "fc_wb_ader_stage_face_halo_reads_per_macro_12cell": 134,
+        "farfield_T_CK_stage_halo_exchanges_per_local_step": {
+          "MR_WB_RKDG_LTS_O4_O5_O6": [
+            4,
+            6,
+            7
+          ],
+          "H_WB_ADER_LTS_O4_O5_O6": [
+            1,
+            1,
+            1
+          ],
+          "reduction_factor_O4_O5_O6": [
+            4.0,
+            6.0,
+            7.0
+          ]
+        }
+      }
+    },
     "butcher_barrier_bulk_stages_comparison": {
       "O4_N3": {
         "fc_wb_ader_pred_stages": 3,

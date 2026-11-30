@@ -77,7 +77,7 @@
     <h1>Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture</h1>
     <div class="meta">
       <strong>Author:</strong> Haiqing Fang &mdash; Department of Earth and Space Sciences, Southern University of Science and Technology (SUSTech), Shenzhen 518055, China (<a href="https://orcid.org/0009-0008-2800-3541">ORCID: 0009-0008-2800-3541</a>)<br>
-      <strong>Date:</strong> November 30, 2026 (<code>v1.5.1-preprint</code>) &nbsp;|&nbsp;
+      <strong>Date:</strong> November 30, 2026 (<code>v1.6.0-preprint</code>) &nbsp;|&nbsp;
       <strong>Zenodo DOI:</strong> <a href="https://doi.org/10.5281/zenodo.24653350">10.5281/zenodo.24653350</a> &nbsp;|&nbsp;
       <strong>SSRN Preprint:</strong> <a href="https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7767378">Abstract ID: 7767378</a> &nbsp;|&nbsp;
       <strong>Repository:</strong> <a href="https://github.com/Haiqing-Fang/wb_ader_dg">github.com/Haiqing-Fang/wb_ader_dg</a> &nbsp;|&nbsp;
@@ -92,6 +92,11 @@
       <a class="btn dark" href="https://github.com/Haiqing-Fang/hybrid_wb_ader_dg">Companion Paper III: H-WB-ADER-LTS</a>
     </div>
   </header>
+
+  <figure>
+    <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig0_graphical_abstract_fc_wb_ader_lts.png" alt="Graphical Abstract: FC-WB-ADER-LTS Full-Operator Well-Balanced ADER-DG with Multi-Rate LTS">
+    <figcaption><strong>Graphical Abstract:</strong> Overview of <code>FC-WB-ADER-LTS</code> (&epsilon; &equiv; 0): exact discontinuous static equilibria under 2<sup>L</sup> multi-rate LTS (Theorem 1), M mod 4 imaginary-axis stabilized predictor weights (Theorem 2), friction-law-universal 4th&ndash;6th order active collocation across LSW and RSF (Theorem 3), and native FP64 NVIDIA A100 scaling up to 151.3M DOFs (10.78 GiB VRAM).</figcaption>
+  </figure>
 
   <section class="box">
     <strong>Abstract:</strong> Upwind numerical fluxes in discontinuous Galerkin (DG) elastodynamics penalize both velocity and traction jumps, smoothing static stress discontinuities sustained by sub-threshold fault friction and driving spurious post-arrest slip. Velocity-only well-balanced (WB) fluxes eliminate stress dissipation at rest, yet pairing them with high-order one-step ADER-DG time integration and multi-rate Local Time Stepping (LTS) encounters three obstructions: element-local Cauchy&ndash;Kovalevskaya predictors induce O(&Delta;t<sup>2</sup>) equilibrium drift and unconditional Bloch instability; first-stage-only lagged predictors collapse accuracy to second order while coarse-cluster damping stiffness blows up under LTS; and frozen-state predictors drop to first or second order during active nonlinear friction evolution. Pursuing an orthogonal full-operator time-integration paradigm (Axis B, distinct from classical predictor-communication-free element-local CK ADER-DG on Axis A), we formulate Full-Order Face-Coupled Well-Balanced ADER-DG with Multi-Rate Flux-Buffer LTS (<code>FC-WB-ADER-LTS</code>, &epsilon; &equiv; 0), including the exact dual heterogeneous/bimaterial (Z<sup>&minus;</sup> &ne; Z<sup>+</sup>) WB flux. Theorem 1 proves friction-independent machine-precision (~10<sup>&minus;16</sup>) preservation of arbitrary discontinuous static equilibria across GTS and 2<sup>L</sup> LTS clusters (and eliminates upwind stress-jump forcing in smooth rate-and-state laws). Theorem 2 applies the classical imaginary-axis stability property of truncated Taylor (explicit Runge&ndash;Kutta) polynomials (stable on an imaginary interval only for M &equiv; 3, 0 mod 4) to undamped WB shear modes, deriving closed-form stabilized weights (c<sub>5</sub> = 2/125 at Order 5; c<sub>6</sub> = 7/4320 at Order 6) achieving max|&lambda;|&minus;1 = 2.22&times;10<sup>&minus;16</sup> up to CFL = 0.50 with zero traction or volume damping. Theorem 3 pairs node-local implicit-function Cauchy-product Taylor-jet fault prediction with Gauss&ndash;Legendre spectral collocation (A<sup>GL</sup>), universally restoring fourth- to sixth-order convergence across homogeneous and 3D bimaterial (Z<sup>+</sup>/Z<sup>&minus;</sup> = 2.5) linear/exponential slip-weakening and regularized Dieterich&ndash;Ruina rate-and-state Aging and Slip laws down to 4.64&times;10<sup>&minus;14</sup> in 3D CUDA 2:1 LTS (with 3D bimaterial energy identity relative error 6.41&times;10<sup>&minus;17</sup>&ndash;2.28&times;10<sup>&minus;16</sup> and exact 0.0 m 3D bimaterial 1:2:4 LTS barrier slip). For linear problems the full-operator step matches explicit Runge&ndash;Kutta stability, so its advantage over WB Runge&ndash;Kutta DG lies in ADER multi-rate coupling and fault treatment rather than equilibrium preservation itself. Native FP64 CUDA verification on NVIDIA A100 completes full 30 s 3D SCEC TPV5 dynamic rupture (116,142 tetrahedra, 5-cluster LTS, exact 0.0 m post-arrest creep over 20&ndash;30 s in 7.16 min with 1.07 GiB VRAM), running 7.01&times; faster than a 3,010.9 s small-CFL WB GTS reference with 8.16&times;10<sup>&minus;5</sup> m RMS slip and 0.0016% seismic-moment agreement (whereas WB with local CK diverges at 2.54 s), with 41.1&ndash;44.5&times; combined acceleration over 48-core AMD EPYC small-CFL GTS.
@@ -108,6 +113,7 @@
       <tr><td><strong>h500 Order 6</strong> (N=5, 116k tets)</td><td>58.5M</td><td>4.17 GiB</td><td>1.34 GDOF/s</td><td><strong>2.60&times;</strong></td><td><strong>5.07&times;</strong></td><td><strong>6.34&times;</strong></td><td><strong>8.77&times;</strong></td><td>218&times;</td><td><strong>44.5&times;</strong></td></tr>
       <tr><td><strong>h300 Order 4</strong> (N=3, 300k tets)</td><td>54.0M</td><td>2.74 GiB</td><td>2.74 GDOF/s</td><td><strong>1.62&times;</strong></td><td><strong>4.56&times;</strong></td><td><strong>5.69&times;</strong></td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td></tr>
       <tr><td><strong>h300 Order 5</strong> (N=4, 300k tets)</td><td>94.6M</td><td>6.08 GiB</td><td>1.51 GDOF/s</td><td><strong>1.74&times;</strong></td><td><strong>4.12&times;</strong></td><td><strong>5.15&times;</strong></td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td></tr>
+      <tr><td><strong>h300 Order 6</strong> (N=5, 300k tets)</td><td>151.3M</td><td>10.78 GiB</td><td>1.59 GDOF/s</td><td><strong>2.14&times;</strong></td><td><strong>4.44&times;</strong></td><td><strong>5.55&times;</strong></td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td></tr>
     </tbody>
   </table>
 
@@ -162,7 +168,7 @@
 
   <figure>
     <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig8_multirate_lts_gpu_speedup.png" alt="Three-tier LTS, normal-CFL, and NVIDIA A100 GPU vs 48-core EPYC CPU speedup ratios">
-    <figcaption><strong>Figure 8:</strong> Three-tier IEEE FP64 speedup analysis: (a) 1.62&ndash;2.60&times; multi-rate LTS speedup over GTS and 4.12&ndash;7.17&times; over small-CFL GTS fallback up to 94.6M DOFs; (b) 7.45&ndash;8.77&times; GPU speedup over a 48-core AMD EPYC server (218&ndash;249&times; over 1 core) and 41.1&ndash;44.5&times; combined speedup; (c) 30 s 3D TPV5 wall-clock runtime waterfall reducing 5.05 hr (48-core CPU) to 7.16 min (1 A100).</figcaption>
+    <figcaption><strong>Figure 8:</strong> Three-tier IEEE FP64 speedup analysis: (a) 1.62&ndash;2.60&times; multi-rate LTS speedup over GTS and 4.12&ndash;7.17&times; over small-CFL GTS fallback up to 151.3M DOFs (10.78 GiB VRAM); (b) 7.45&ndash;8.77&times; GPU speedup over a 48-core AMD EPYC server (218&ndash;249&times; over 1 core) and 41.1&ndash;44.5&times; combined speedup; (c) 30 s 3D TPV5 wall-clock runtime waterfall reducing 5.05 hr (48-core CPU) to 7.16 min (1 A100).</figcaption>
   </figure>
 
   <figure>
@@ -182,7 +188,7 @@
 
   <figure>
     <img src="https://raw.githubusercontent.com/Haiqing-Fang/wb_ader_dg/main/figures/paper2_fc_wb_ader_lts/fig12_3d_tpv5_energetics_and_clusters.png" alt="5-cluster LTS workload distribution, 30 s 3D elastic energy history, and peak slip lock-in with A100 scaling">
-    <figcaption><strong>Figure 12:</strong> (a) 5-cluster (1:2:4:8:16) tetrahedral element share vs. subcycled stage-evaluation share on h500 (R<sub>th</sub> = 3.02&times;) and h300 (R<sub>th</sub> = 2.32&times;); (b) 30 s volume elastic wave energy evolution across all four 5-cluster LTS schemes; (c) cumulative peak fault slip lock-in at 5.7215 m with 1&times; A100 FP64 GDOF/s &amp; VRAM scaling up to 94.6M DOFs.</figcaption>
+    <figcaption><strong>Figure 12:</strong> (a) 5-cluster (1:2:4:8:16) tetrahedral element share vs. subcycled stage-evaluation share on h500 (R<sub>th</sub> = 3.02&times;) and h300 (R<sub>th</sub> = 2.32&times;); (b) 30 s volume elastic wave energy evolution across all four 5-cluster LTS schemes; (c) cumulative peak fault slip lock-in at 5.7215 m with 1&times; A100 FP64 GDOF/s &amp; VRAM scaling up to 151.3M DOFs (10.78 GiB VRAM).</figcaption>
   </figure>
 
   <figure>
