@@ -1,8 +1,8 @@
 # Full-Order Face-Coupled Well-Balanced ADER-DG (`FC-WB-ADER-LTS`), Imaginary-Axis Stabilized Predictor Weights ($\varepsilon = 0$), and Multi-Rate Flux-Buffer Local Time Stepping
 
-**Author:** Haiqing Fang (Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China; ORCID: 0009-0008-2800-3541) | **Release Date:** November 29, 2026 (`v1.5.0-preprint`)
+**Author:** Haiqing Fang (Department of Earth and Space Sciences, Southern University of Science and Technology, Shenzhen 518055, China; ORCID: 0009-0008-2800-3541) | **Release Date:** November 30, 2026 (`v1.5.1-preprint`)
 
-> **Architectural Scope — Two Orthogonal Time-Integration Design Axes:** Classical element-local Cauchy–Kovalevskaya (CK) ADER-DG (**Axis A**) optimizes wave-propagation throughput by keeping the predictor strictly element-local (zero predictor halo exchanges) at the cost of requiring traction-jump dissipation ($\alpha_\sigma > 0$) for stability. `FC-WB-ADER-LTS` (**Axis B**, developed below) pursues the orthogonal full-operator design axis: exchanging $K_{\mathrm{pred}}$ face-coupled WB stages per step to achieve exact $O(10^{-16})$ preservation of arbitrary discontinuous static equilibria ($\alpha_\sigma = 0,\ \varepsilon \equiv 0$), closed-form imaginary-axis stability at Orders 4–6, and friction-law-universal $(N+1)$-th order nonlinear LSW/RSF accuracy across $2^L$ multi-rate LTS clusters.
+> **Architectural Scope — Two Orthogonal Time-Integration Design Axes:** Classical element-local Cauchy–Kovalevskaya (CK) ADER-DG (**Axis A**) optimizes wave-propagation throughput by keeping the predictor strictly element-local (zero predictor halo exchanges) at the cost of requiring traction-jump dissipation ($\alpha_\sigma > 0$) for stability. `FC-WB-ADER-LTS` (**Axis B**, developed below) pursues the orthogonal full-operator design axis: exchanging $K_{\mathrm{pred}}$ face-coupled WB stages per step to achieve exact $O(10^{-16})$ preservation of arbitrary discontinuous static equilibria ($\alpha_\sigma = 0,\ \varepsilon \equiv 0$), closed-form imaginary-axis stability at Orders 4–6, and friction-law-universal $(N+1)$-th order nonlinear LSW/RSF accuracy across $2^L$ multi-rate LTS clusters. For graded 3D dynamic rupture meshes where $71\%\text{–}91\%$ of off-fault tetrahedra need not sustain static frictional discontinuities, our companion study ([`H-WB-ADER-LTS`, Fang, 2026](https://github.com/Haiqing-Fang/hybrid_wb_ader_dg)) unifies Axis A and Axis B via a 1-ring-insulated near-fault `FC-WB-ADER-LTS` belt paired with zero-communication element-local CK prediction in the far field.
 
 ---
 
@@ -271,7 +271,7 @@ All 3D benchmarks were executed in native IEEE FP64 precision on a single **NVID
   - `wb + local_ck` blows up (`1.28e6x` at O4, `5.32e10x` at O6).
   - `wb + lagged + global_eps` stays bounded in GTS (`0.539` / `0.671`) yet blows up in 10–15 macrosteps under 5-cluster LTS (`7.51e13x` at O4, `2.16e10x` at O6, $\Gamma\Delta t_{\max} \approx 4.0 > X_{\mathrm{re}}$).
   - **`FC-WB-ADER-LTS` ($\varepsilon \equiv 0$)** stays strictly bounded (`0.405 E_0` at O4, `0.503 E_0` at O6).
-- **Full 30 s 3D SCEC TPV5 Spontaneous Dynamic Rupture (`116,142` tets, `5,074` fault triangles, `41,837` active fault quadrature nodes, `20.9M` FP64 DOFs, 5-cluster LTS, $C=0.38$, `1.09 GB` VRAM; all 3D TPV5 runs use `--pred=fc_ader` with default `--fault=frozen_fwd`, consistent with $C^0$ linear slip-weakening kink regularity)**:
+- **Full 30 s 3D SCEC TPV5 Spontaneous Dynamic Rupture (`116,142` tets, `5,074` fault triangles, `41,837` active fault quadrature nodes, `20.9M` FP64 DOFs, 5-cluster LTS, $C=0.38$, `1.07 GiB` VRAM; all 3D TPV5 runs use `--pred=fc_ader` with default `--fault=frozen_fwd`, consistent with $C^0$ linear slip-weakening kink regularity)**:
   - `wb + lagged + global_eps` (5-cl LTS): **blows up at `t = 0.305 s`** (45 macrosteps).
   - `wb + local_ck` (5-cl LTS): **blows up at `t = 2.541 s`** (375 macrosteps).
   - `upwind + local_ck` (5-cl LTS): reaches `30.0 s` (`323.3 s` wall time), but produces localized stress-jump edge spikes (`max D = 14.11 m`) and **`0.811 m` of spurious post-arrest slip (`t = 20–30 s`) across `1,795` fault nodes** (`max |V|(30 s) = 0.0665 m/s`) concentrated along the `62 MPa` heterogeneous barrier boundary.
@@ -282,10 +282,10 @@ Measured directly on **1× NVIDIA A100-SXM4-80GB GPU** vs **Dual-Socket 48-Core 
 
 | Case & Mesh (FP64 DOFs, 5 Clusters) | VRAM | Eff. A100 Throughput | **LTS vs GTS** (same CFL) | **LTS vs `ck`-GTS** (`CFL=0.10` / `0.08`) | **A100 vs 48c EPYC** (vs 1c) | **Combined: A100+LTS vs 48c `ck`-GTS 0.10** |
 |---|---:|---:|---:|---:|---:|---:|
-| `h500` O4 ($N=3$, `20.9M` DOFs, $R_{\text{th}}=3.02\times$) | `1.07 GB` | `3.48 GDOF/s` | **`2.18×`** | **`5.74×`** / **`7.17×`** | **`7.45×`** (`249×`) | **`42.7×`** (`5.05 hr` $\to$ `7.16 min`) |
-| `h500` O5 ($N=4$, `36.6M` DOFs, $R_{\text{th}}=3.02\times$) | `2.36 GB` | `1.91 GDOF/s` | **`2.23×`** | **`4.98×`** / **`6.22×`** | **`8.25×`** (`230×`) | **`41.1×`** |
-| `h500` O6 ($N=5$, `58.5M` DOFs, $R_{\text{th}}=3.02\times$) | `4.17 GB` | `1.34 GDOF/s` | **`2.60×`** | **`5.07×`** / **`6.34×`** | **`8.77×`** (`218×`) | **`44.5×`** |
-| `h300` O4 ($N=3$, `54.0M` DOFs, $R_{\text{th}}=2.32\times$) | `2.74 GB` | `2.74 GDOF/s` | **`1.62×`** | **`4.56×`** / **`5.69×`** | — | — |
+| `h500` O4 ($N=3$, `20.9M` DOFs, $R_{\text{th}}=3.02\times$) | `1.07 GiB` | `3.48 GDOF/s` | **`2.18×`** | **`5.74×`** / **`7.17×`** | **`7.45×`** (`249×`) | **`42.7×`** (`5.05 hr` $\to$ `7.16 min`) |
+| `h500` O5 ($N=4$, `36.6M` DOFs, $R_{\text{th}}=3.02\times$) | `2.36 GiB` | `1.91 GDOF/s` | **`2.23×`** | **`4.98×`** / **`6.22×`** | **`8.25×`** (`230×`) | **`41.1×`** |
+| `h500` O6 ($N=5$, `58.5M` DOFs, $R_{\text{th}}=3.02\times$) | `4.17 GiB` | `1.34 GDOF/s` | **`2.60×`** | **`5.07×`** / **`6.34×`** | **`8.77×`** (`218×`) | **`44.5×`** |
+| `h300` O4 ($N=3$, `54.0M` DOFs, $R_{\text{th}}=2.32\times$) | `2.74 GiB` | `2.74 GDOF/s` | **`1.62×`** | **`4.56×`** / **`5.69×`** | — | — |
 | `h300` O5 ($N=4$, `94.6M` DOFs, $R_{\text{th}}=2.32\times$) | `6.08 GiB` | `1.51 GDOF/s` | **`1.74×`** | **`4.12×`** / **`5.15×`** | — | — |
 
 ---

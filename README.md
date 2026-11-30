@@ -4,10 +4,11 @@
 
 **Author:** Haiqing Fang ([ORCID: 0009-0008-2800-3541](https://orcid.org/0009-0008-2800-3541))  
 **Affiliation:** Department of Earth and Space Sciences, Southern University of Science and Technology (SUSTech), Shenzhen 518055, China  
-**Version:** `v1.5.0-preprint` (November 29, 2026)  
+**Version:** `v1.5.1-preprint` (November 30, 2026)  
 **Zenodo CERN Archive DOI:** [10.5281/zenodo.24653350](https://doi.org/10.5281/zenodo.24653350) (Concept DOI, all versions: [10.5281/zenodo.24651989](https://doi.org/10.5281/zenodo.24651989))  
 **Elsevier SSRN Preprint:** [SSRN Abstract ID: 7767378](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7767378)  
-**Project Website:** [https://haiqing-fang.github.io/wb_ader_dg/](https://haiqing-fang.github.io/wb_ader_dg/)
+**Project Website:** [https://haiqing-fang.github.io/wb_ader_dg/](https://haiqing-fang.github.io/wb_ader_dg/)  
+**Companion Domain-Hybrid Extension (`H-WB-ADER-LTS`):** [https://github.com/Haiqing-Fang/hybrid_wb_ader_dg](https://github.com/Haiqing-Fang/hybrid_wb_ader_dg) · [Project Page](https://haiqing-fang.github.io/hybrid_wb_ader_dg/)
 
 ---
 
@@ -18,6 +19,7 @@
 | **Full-Order Face-Coupled Well-Balanced ADER-DG with Imaginary-Axis Stabilized Predictor Weights and Multi-Rate Local Time Stepping for Frictional Dynamic Rupture** | Haiqing Fang (2026) | *J. Comput. Phys.* manuscript, 28 pp (15 figs) | [`Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf`](papers/Paper2_Fang_2026_FC_WB_ADER_LTS_Preprint.pdf) · [SSRN 7767378](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7767378) |
 | **Upwind-Type Dissipation of Stress Causes Spurious Slip on Frictional Faults in Dynamic Rupture Simulations** *(Companion Paper I)* | Haiqing Fang, Changjiang Fang, Wenqiang Zhang, Zijia Wang, Zhenguo Zhang (2026) | Companion manuscript (in preparation, v4) | [`Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf`](papers/Paper1_Fang_etal_2026_Upwind_Stress_Dissipation_Spurious_Slip.pdf) |
 | **Supporting Information for Companion Paper I** | Haiqing Fang et al. (2026) | Companion SI (in preparation, v4) | [`Paper1_Fang_etal_2026_Supporting_Information.pdf`](papers/Paper1_Fang_etal_2026_Supporting_Information.pdf) |
+| **Domain-Hybrid Well-Balanced ADER-DG with Zero Far-Field Predictor Communication and Multi-Rate Local Time Stepping (`H-WB-ADER-LTS`)** *(Companion Paper III)* | Haiqing Fang (2026) | Companion *J. Comput. Phys.* manuscript, 20 pp (8 figs) | [GitHub: `Haiqing-Fang/hybrid_wb_ader_dg`](https://github.com/Haiqing-Fang/hybrid_wb_ader_dg) · [Web](https://haiqing-fang.github.io/hybrid_wb_ader_dg/) |
 
 ---
 
@@ -64,11 +66,11 @@ Measured in native IEEE FP64 precision on **1× NVIDIA A100-SXM4-80GB GPU** vs. 
 
 | 3D Tetrahedral Mesh & Order (5-Cluster LTS) | FP64 DOFs | GPU VRAM | Eff. A100 Throughput | **LTS vs. GTS** (same CFL) | **vs. `ck`-GTS** (`C=0.10`) | **vs. `ck`-GTS** (`C=0.08`) | **A100 vs. 48c EPYC** | **A100 vs. 1c EPYC** | **Combined Speedup** (vs. 48c `C=0.10`) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`h500` Order 4** ($N=3$, `116,142` tets, $R_{\mathrm{th}}=3.02\times$) | `20.9M` | `1.07 GB` | `3.48 GDOF/s` | **`2.18×`** | **`5.74×`** | **`7.17×`** | **`7.45×`** | `249×` | **`42.7×`** (`5.05 hr` $\to$ `7.16 min`) |
-| **`h500` Order 5** ($N=4$, `116,142` tets, $R_{\mathrm{th}}=3.02\times$) | `36.6M` | `2.36 GB` | `1.91 GDOF/s` | **`2.23×`** | **`4.98×`** | **`6.22×`** | **`8.25×`** | `230×` | **`41.1×`** |
-| **`h500` Order 6** ($N=5$, `116,142` tets, $R_{\mathrm{th}}=3.02\times$) | `58.5M` | `4.17 GB` | `1.34 GDOF/s` | **`2.60×`** | **`5.07×`** | **`6.34×`** | **`8.77×`** | `218×` | **`44.5×`** |
-| **`h300` Order 4** ($N=3$, `300,209` tets, $R_{\mathrm{th}}=2.32\times$) | `54.0M` | `2.74 GB` | `2.74 GDOF/s` | **`1.62×`** | **`4.56×`** | **`5.69×`** | — | — | — |
-| **`h300` Order 5** ($N=4$, `300,209` tets, $R_{\mathrm{th}}=2.32\times$) | `94.6M` | `6.08 GB` | `1.51 GDOF/s` | **`1.74×`** | **`4.12×`** | **`5.15×`** | — | — | — |
+| **`h500` Order 4** ($N=3$, `116,142` tets, $R_{\mathrm{th}}=3.02\times$) | `20.9M` | `1.07 GiB` | `3.48 GDOF/s` | **`2.18×`** | **`5.74×`** | **`7.17×`** | **`7.45×`** | `249×` | **`42.7×`** (`5.05 hr` $\to$ `7.16 min`) |
+| **`h500` Order 5** ($N=4$, `116,142` tets, $R_{\mathrm{th}}=3.02\times$) | `36.6M` | `2.36 GiB` | `1.91 GDOF/s` | **`2.23×`** | **`4.98×`** | **`6.22×`** | **`8.25×`** | `230×` | **`41.1×`** |
+| **`h500` Order 6** ($N=5$, `116,142` tets, $R_{\mathrm{th}}=3.02\times$) | `58.5M` | `4.17 GiB` | `1.34 GDOF/s` | **`2.60×`** | **`5.07×`** | **`6.34×`** | **`8.77×`** | `218×` | **`44.5×`** |
+| **`h300` Order 4** ($N=3$, `300,209` tets, $R_{\mathrm{th}}=2.32\times$) | `54.0M` | `2.74 GiB` | `2.74 GDOF/s` | **`1.62×`** | **`4.56×`** | **`5.69×`** | — | — | — |
+| **`h300` Order 5** ($N=4$, `300,209` tets, $R_{\mathrm{th}}=2.32\times$) | `94.6M` | `6.08 GiB` | `1.51 GDOF/s` | **`1.74×`** | **`4.12×`** | **`5.15×`** | — | — | — |
 
 ---
 

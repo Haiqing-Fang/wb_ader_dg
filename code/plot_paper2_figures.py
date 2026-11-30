@@ -665,6 +665,7 @@ def make_fig8():
 def make_fig9():
     g5 = json.load(open(os.path.join(R2D, "g5_coupled_gl_and_bimaterial.json")))
     t5 = json.load(open(os.path.join(R3D, "test5_coupled_gl_3d.json")))
+    t7 = json.load(open(os.path.join(R3D, "test7_bimaterial_3d.json")))
     tpv_cmp = json.load(open(os.path.join(R3D, "tpv5_3d_gts010_comparison_summary.json")))
     tpv_npz = np.load(os.path.join(R3D, "tpv5_3d_rupture_plot_data.npz"))
 
@@ -710,53 +711,72 @@ def make_fig9():
     ax1.legend(loc="lower left", frameon=True, framealpha=0.94, fontsize=5.2, ncol=2,
                columnspacing=0.75, handlelength=1.9)
 
-    # Panel (b): Bimaterial (Z+/Z- = 2.5) 1:2:4 LTS Discontinuous Equilibrium & Near-Critical Barrier
+    # Panel (b): 2D & 3D NVIDIA A100 Bimaterial (Z+/Z- = 2.5) 1:2:4 LTS Equilibrium & Barrier
     b3 = g5["part_b_bimaterial_wb"]["degrees"]["N3"]
     b5 = g5["part_b_bimaterial_wb"]["degrees"]["N5"]
-    cats = ["Eq. Drift\n(N=3)", "Eq. Drift\n(N=5)", "Barrier Slip\n(N=3)", "Barrier Slip\n(N=5)"]
-    v_ck = [
-        b3["one_step_drift"]["wb_local_ck_gts"]["0.38"],
-        b5["one_step_drift"]["wb_local_ck_gts"]["0.38"],
-        b3["barrier_40steps_delta_1e4"]["wb_local_ck_gts_C005"]["max_slip"],
-        b5["barrier_40steps_delta_1e4"]["wb_local_ck_gts_C005"]["max_slip"],
+    p2_3d = t7["part2_bimaterial_equilibrium_and_barrier"]
+    b3d_map = {c["name"]: c for c in p2_3d["near_critical_barrier_50macros"]}
+    ho3d = {c["N"]: c for c in p2_3d["high_order_lts4_equilibrium_check"]}
+    max_rel_e = max(c["rel_err"] for c in t7["part1_energy_identity"])
+
+    cats = [
+        "2D Drift\n(N=3,5)",
+        "3D 1-Step\n(1:2:4)",
+        "3D 50-Mac\n(N=3..5)",
+        "2D Slip\n(N=3,5)",
+        "3D Slip\n(N=3..5)",
     ]
     v_up = [
-        b3["barrier_40steps_delta_1e4"]["upwind_local_ck_lts4_C038"]["rel_drift"],
-        b5["barrier_40steps_delta_1e4"]["upwind_local_ck_lts4_C038"]["rel_drift"],
+        max(b3["barrier_40steps_delta_1e4"]["upwind_local_ck_lts4_C038"]["rel_drift"],
+            b5["barrier_40steps_delta_1e4"]["upwind_local_ck_lts4_C038"]["rel_drift"]),
+        p2_3d["one_step_cfl_scan"]["upwind_local_ck_GTS"][-1]["rel_drift"],
+        b3d_map["upwind_local_ck_LTS4_cfl036"]["rel_sigma_drift"],
         b3["barrier_40steps_delta_1e4"]["upwind_local_ck_lts4_C038"]["max_slip"],
-        b5["barrier_40steps_delta_1e4"]["upwind_local_ck_lts4_C038"]["max_slip"],
+        b3d_map["upwind_local_ck_LTS4_cfl036"]["max_spurious_slip_m"],
     ]
-    # Exact 0.0 slip plotted at 1e-17 floor with explicit "EXACT 0.0" labels
-    floor_zero = 1.5e-17
+    v_ck = [
+        max(b3["one_step_drift"]["wb_local_ck_gts"]["0.38"],
+            b5["one_step_drift"]["wb_local_ck_gts"]["0.38"]),
+        p2_3d["one_step_cfl_scan"]["wb_local_ck_GTS"][-1]["rel_drift"],
+        b3d_map["wb_local_ck_LTS4_cfl036"]["rel_sigma_drift"],
+        b3["barrier_40steps_delta_1e4"]["wb_local_ck_gts_C005"]["max_slip"],
+        b3d_map["wb_local_ck_LTS4_cfl036"]["max_spurious_slip_m"],
+    ]
+    floor_zero = 1.5e-18
     v_fc = [
-        b3["one_step_drift"]["fc_coupled_lts4"]["0.38"],
-        b5["one_step_drift"]["fc_coupled_lts4"]["0.38"],
+        max(b3["one_step_drift"]["fc_coupled_lts4"]["0.38"],
+            b5["one_step_drift"]["fc_coupled_lts4"]["0.38"]),
+        p2_3d["one_step_cfl_scan"]["wb_fc_ader_LTS4"][-1]["rel_drift"],
+        max(b3d_map["wb_fc_ader_LTS4_cfl036"]["rel_sigma_drift"],
+            ho3d[4]["rel_sigma_drift"], ho3d[5]["rel_sigma_drift"]),
         floor_zero,
         floor_zero,
     ]
     xb = np.arange(len(cats))
-    wb = 0.26
+    wb = 0.25
     ax2.bar(xb - wb, v_up, width=wb, color=C_RED, label="upwind + local_ck (1:2:4 LTS)")
-    ax2.bar(xb,      v_ck, width=wb, color=C_GOLD, label="wb + local_ck (GTS)")
-    ax2.bar(xb + wb, v_fc, width=wb, color=C_GREEN, label="FC-WB-ADER-LTS (coupled_gl)")
-    for i in (0, 1):
-        ax2.text(xb[i] + wb, v_fc[i] * 2.4, f"{v_fc[i]:.1e}", ha="center", va="bottom",
-                 fontsize=6.3, color="#004D40", fontweight="bold", rotation=90)
-    for i in (2, 3):
-        ax2.text(xb[i] + wb, floor_zero * 2.5, "EXACT 0.0", ha="center", va="bottom",
-                 fontsize=6.3, color="#004D40", fontweight="bold", rotation=90)
+    ax2.bar(xb,      v_ck, width=wb, color=C_GOLD, label="wb + local_ck (GTS / 1:2:4 LTS)")
+    ax2.bar(xb + wb, v_fc, width=wb, color=C_GREEN, label="FC-WB-ADER-LTS (2D & 3D N=3..5)")
+    for i in (0, 1, 2):
+        ax2.text(xb[i] + wb, v_fc[i] * 2.5, f"{v_fc[i]:.2e}", ha="center", va="bottom",
+                 fontsize=5.9, color="#004D40", fontweight="bold", rotation=90)
+    for i in (3, 4):
+        ax2.text(xb[i] + wb, floor_zero * 2.8, "EXACT 0.0", ha="center", va="bottom",
+                 fontsize=5.9, color="#004D40", fontweight="bold", rotation=90)
     ax2.set_yscale("log")
-    ax2.set_ylim(1e-17, 50.0)
+    ax2.set_ylim(1e-18, 2e8)
     ax2.set_xticks(xb)
-    ax2.set_xticklabels(cats, fontsize=7.6)
-    ax2.set_ylabel("Relative eq. drift / max spurious slip (log)")
-    ax2.set_title(r"(b) Bimaterial WB ($Z^+/Z^- = 2.5$, 1:2:4 LTS)")
-    ax2.legend(loc="upper right", frameon=True, framealpha=0.95, fontsize=6.4)
-    ax2.text(0.03, 0.81,
-             r"$\dot{E}_{\mathrm{face}} = -\frac{Z^- Z^+}{Z^- + Z^+}[v]^2 \leq 0$" + "\n"
-             "Identity rel_err = 0.00e+00",
-             transform=ax2.transAxes, fontsize=6.4, color="#004D40",
-             bbox=dict(boxstyle="round,pad=0.25", facecolor="#eefaf3", edgecolor=C_GREEN, alpha=0.95))
+    ax2.set_xticklabels(cats, fontsize=7.0)
+    ax2.set_ylabel("Rel. eq. drift / spurious slip (m, log)")
+    ax2.set_title(r"(b) 2D & 3D Bimaterial WB ($Z^+/Z^- = 2.5$, 1:2:4 LTS)")
+    ax2.legend(loc="upper left", frameon=True, framealpha=0.95, fontsize=5.8)
+    ax2.text(0.46, 0.67,
+             f"3D energy rel_err <= {max_rel_e:.2e}\n"
+             "3D 1-step: 1.34-4.86e-16\n"
+             "3D barrier: 0/800 nodes\n"
+             "  (upw 116/800, CK 25/800)",
+             transform=ax2.transAxes, fontsize=5.55, color="#004D40", fontweight="bold",
+             bbox=dict(boxstyle="round,pad=0.20", facecolor="#eefaf3", edgecolor=C_GREEN, alpha=0.95))
 
     # Panel (c): Full 30 s 3D SCEC TPV5 Pointwise Slip Error Distribution vs GTS CFL=0.10 (41,837 active nodes)
     active = tpv_npz["mus"] < 100.0
